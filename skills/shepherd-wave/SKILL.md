@@ -38,11 +38,13 @@ Run `git worktree list --porcelain` and take the entry whose line is `branch ref
 
 If an agent this session started is still running and its brief names `<wt>`, report "a wave is already running" and stop.
 
-Claim the worktree with `mkdir "$(git -C <wt> rev-parse --git-dir)/shepherd-fixer.running"`. When that `mkdir` fails, read the marker's `owner` file: a start time older than one hour → report "stale fixer marker, started <time>"; otherwise report "a wave is already running". Stop without removing the marker; it is not this wave's.
+Claim the worktree with `mkdir "$(git -C <wt> rev-parse --git-dir)/shepherd-fixer.running"`. When that `mkdir` fails, read the start time from the marker's `started-at` file: a start time in `started-at` older than one hour → report "stale fixer marker, started <time>"; otherwise report "a wave is already running". Stop without removing the marker; it is not this wave's.
+No `started-at` file, or one that holds no time (a crash between the claim and the write) → use the marker directory's own mtime as the start time.
 
 The marker is a directory in the worktree's own git dir (`git rev-parse --git-dir` run in `<wt>`), so `mkdir` is an atomic claim per worktree.
+The marker holds two separate files: `started-at`, written once here and read by the stale check, and `owner`, written in step 9. Neither write replaces the other.
 
-On success write the start time (`date -u +%FT%TZ`) to `owner` inside the marker directory.
+On success write the start time (`date -u +%FT%TZ`) to `started-at` inside the marker directory.
 
 From here, every exit after the claim removes the marker. Removing it is `rm -r "$(git -C <wt> rev-parse --git-dir)/shepherd-fixer.running"`. Each step below that says stop says remove the marker on the same line.
 
@@ -69,7 +71,7 @@ Zero unresolved threads and no review-body findings in the wave file → report 
 
 Find the Finding contract at `<parent of this skill's base dir>/oneshot-pipeline/reference/finding-contract.md`, then at `~/.claude/skills/oneshot-pipeline/reference/finding-contract.md`. Neither exists → report "oneshot-pipeline is not installed", remove the marker, stop.
 Below, `oneshot-pipeline/<path>` means that file in the oneshot-pipeline directory found the same way.
-Triage each item under the Finding contract against anchored code (targeted line ranges, or delegate; `oneshot-pipeline/SKILL.md` § Controller discipline). Size skips/refusals block completion even with zero findings. Every open thread in the wave file is an item, with any label, the "non-blocking" ones on an approved review included. Each gets one of two dispositions:
+Triage each item under the Finding contract against anchored code (targeted line ranges, or delegate; `oneshot-pipeline/SKILL.md` § Controller discipline). Every open thread in the wave file is an item, with any label, the "non-blocking" ones on an approved review included. Each gets one of two dispositions:
    - **Real issue** — a concrete failure scenario that normal use of the shipped code reaches (BLOCKER/MAJOR) → FIX.
    - **Real but a corner case** — the scenario exists but needs an unusual setup, is already recoverable or caught elsewhere, or the fix costs more than the risk (MINOR) → REPLY-CLOSE: a reply that names the scenario and why it is skipped, then resolve.
    Triage skeptically: a finding is FIX only when it shows a normal-use path, a security exposure, stored data lost or corrupted, money moved, or a flow that worked on the base branch and now breaks; anything else is a corner case with its risk accepted in the reply. A regression the previous wave's fix introduced passes the same test, not an automatic FIX: one PR ran seven waves because each low-likelihood edge on the last fix was coded.
@@ -94,23 +96,24 @@ Dispatch one fresh `pr-shepherd` agent. Its brief holds, in order:
 - when `--authors` was given, this line, verbatim: Reply to, resolve or change code only for items listed in the wave file; leave every other thread untouched.
 - standing decisions: inside a run, the run's design brief; otherwise exactly "park on any spec-versus-reviewer conflict".
 
+Inside a run, a wave past that run's wave budget (§ Run bookkeeping) is not dispatched: report it, remove the marker, stop.
 Model: inside a run, per its model matrix (`oneshot-pipeline/SKILL.md` § Model matrix); outside a run, `opus` at `high`.
-Write the agent id into the marker's `owner` file once the dispatch returns it. The dispatch fails → report it, remove the marker, stop.
+Write the agent id to `owner` in the marker directory once the dispatch returns it; the start time stays in the file step 4 wrote. The dispatch fails → report it, remove the marker, stop.
 
 ### 10. Verify
 
+The fixer ends with an error, is stopped, or returns without a report → report "fixer ended without a report", remove the marker, stop. Step 5's uncommitted-changes check keeps the next wave off a half-edited tree.
+
 When the fixer reports, check:
 
-- the pushed head equals `gh pr view <number> --repo <owner>/<repo> --json headRefOid`; no push when FIX was not empty → report it;
+- the pushed head equals `gh pr view <number> --repo <owner>/<repo> --json headRefOid`; it differs → report the mismatch, resolve no thread, remove the marker, stop; no push when FIX was not empty → report it;
 - in `<wt>`, `git diff --no-renames --name-only <old head>..<pushed head>` names no protected path; one that does → report it, resolve no thread, remove the marker, stop;
 - each thread the wave handled shows the state the report claims on GitHub (resolved for fixed and replied-closed, open for parked).
 
 If the adapter requires post-close audits, trigger the configured review when no push did so, then use audit-wait. Do not assume a close starts an audit.
 
-Remove the marker.
-
 ### 11. Report
 
-Report the fixed, replied-closed and parked threads and the pushed head (or "no push"). End the turn.
+Remove the marker, then report the fixed, replied-closed and parked threads and the pushed head (or "no push"). End the turn.
 
-Inside a oneshot run, also follow `phase-10-shepherd.md` § Run bookkeeping. A session is inside a run when it has written `/tmp/<slug>/timeline.txt` in this conversation. Inside a run, honour that copy's wave budget: a wave that would exceed it is not dispatched.
+Inside a oneshot run, also follow `phase-10-shepherd.md` § Run bookkeeping. A session is inside a run when it has written `/tmp/<slug>/timeline.txt` in this conversation. Inside a run, step 9 enforces that copy's wave budget.

@@ -6,7 +6,7 @@ set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT" || exit 1
 SKILL=${SKILL:-skills/shepherd-wave/SKILL.md}
-# Lines in steps 5-10 whose "stop" is not an exit.
+# Lines in steps 5-11 whose exit word is not an exit.
 EXEMPT_STOP_LINES=()
 
 FAILED=0
@@ -58,22 +58,39 @@ else
 fi
 
 check "A-D5 marker rule sentence" grep -qiF 'every exit after the claim removes the marker' "$SKILL"
-range=$(awk '/^### 5\. /{f=1} /^### 11\. /{f=0} f' "$SKILL")
-headings=$(printf '%s\n' "$range" | grep -cE '^### (5|6|7|8|9|10)\. ')
-if [ "$headings" = 6 ]; then ok "steps 5-10 range holds six headings"; else fail "steps 5-10 range holds six headings (got $headings)"; fi
+# Every step after the claim, through the end of the file (Run bookkeeping included).
+range=$(awk '/^### 5\. /{f=1} f' "$SKILL")
+headings=$(printf '%s\n' "$range" | grep -cE '^### (5|6|7|8|9|10|11)\. ')
+if [ "$headings" = 7 ]; then ok "steps 5-11 range holds seven headings"; else fail "steps 5-11 range holds seven headings (got $headings)"; fi
 if printf '%s\n' "$range" | grep -qF 'git fetch'; then ok "range holds git fetch"; else fail "range holds git fetch"; fi
+if printf '%s\n' "$range" | grep -qF 'not dispatched'; then ok "range holds the wave-budget exit"; else fail "range holds the wave-budget exit"; fi
 if printf '%s\n' "$range" | grep -qF 'remove the marker'; then ok "range holds remove the marker"; else fail "range holds remove the marker"; fi
-bad=$(printf '%s\n' "$range" | grep -iw 'stop' | grep -viF 'remove the marker')
+# An exit line: stop, end the wave/turn, not dispatched, exit, report and.
+EXIT_WORDS='stop|stops|end the wave|end the turn|not dispatched|exit|exits|report and'
+bad=$(printf '%s\n' "$range" | grep -iwE "$EXIT_WORDS" | grep -viF 'remove the marker')
 for e in "${EXEMPT_STOP_LINES[@]+"${EXEMPT_STOP_LINES[@]}"}"; do
   bad=$(printf '%s\n' "$bad" | grep -vxF -- "$e")
 done
 bad=$(printf '%s\n' "$bad" | sed '/^$/d')
-if [ -z "$bad" ] && [ "$headings" = 6 ]; then
-  ok "every stop in steps 5-10 removes the marker"
+if [ -z "$bad" ] && [ "$headings" = 7 ]; then
+  ok "every exit in steps 5-11 removes the marker"
 else
-  fail "every stop in steps 5-10 removes the marker"
+  fail "every exit in steps 5-11 removes the marker"
   [ -n "$bad" ] && printf '  %s\n' "$bad"
 fi
+
+# Start time and agent id live in separate files; the stale check never loses its time.
+for s in '`started-at`' '`owner`' "use the marker directory's own mtime"; do
+  check "marker file literal $s" has "$s"
+done
+check "start time goes to started-at" grep -qE 'start time.*`started-at`' "$SKILL"
+check "agent id goes to owner" grep -qE 'agent id.*`owner`' "$SKILL"
+if grep -iF 'agent id' "$SKILL" | grep -qF 'started-at'; then fail "agent id never written to started-at"; else ok "agent id never written to started-at"; fi
+check "stale check reads started-at" grep -qE 'started-at.*older than one hour|older than one hour.*started-at' "$SKILL"
+
+check "fixer with no report exits" has 'fixer ended without a report'
+check "head mismatch exits" has 'differs → report the mismatch, resolve no thread, remove the marker, stop'
+if has 'Size skips/refusals'; then fail "ledger sentence not in triage step"; else ok "ledger sentence not in triage step"; fi
 
 if grep -nE '(^|[^/])SKILL\.md §|(^|[^/])reference/review-policy\.md' "$SKILL"; then
   fail "no bare relative SKILL.md / review-policy references"
