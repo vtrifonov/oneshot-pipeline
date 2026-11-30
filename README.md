@@ -40,13 +40,13 @@ all threads are resolved, and required audits finish.
 ```mermaid
 flowchart TD
     setup["0 · Set up worktree and choose run options"]
-    setup -->|Brainstorm| design["1 · Approve design and PR set"]
-    setup -->|Skip brainstorm| brief["1 · Use complete request as brief"]
-    design --> spec["2–4 · Write and review spec, then plan"]
-    brief --> spec
-    spec -->|Standard, full lane| panel["5 · Review plan"]
-    spec -->|Quick| quick["6 · Quick: inline TDD<br/>Controller implements each task"]
-    spec -->|Standard, lite lane| standard
+    setup -->|Brainstorm| design["1 · Design agent runs brainstorming<br/>You approve the design and PR set"]
+    design -->|Approved design brief| spec["2 · Spec agent writes the spec"]
+    setup -->|Skip brainstorming: use request as brief| spec
+    spec --> plan["3–4 · Review spec and write plan"]
+    plan -->|Standard, full lane| panel["5 · Review plan"]
+    plan -->|Quick| quick["6 · Quick: inline TDD<br/>Controller implements each task"]
+    plan -->|Standard, lite lane| standard
     panel --> standard["6 · Standard: subagent-driven TDD<br/>Small lite-lane changes may run inline"]
     quick --> review["7 · Independent code review"]
     standard --> review
@@ -67,6 +67,8 @@ flowchart TD
     class quick inlineTdd
     class done finish
 ```
+
+With `brainstorm=skip`, the controller records the request as the design brief and passes it directly to the spec agent. The agent writes the spec, including any decisions beyond the request. Only the full brainstorm path invokes `superpowers:brainstorming` and asks for design approval.
 
 Quick mode starts Phase 6 with inline TDD and switches to subagents if the diff grows.
 Standard mode normally uses subagents; a small lite-lane change can use inline TDD.
