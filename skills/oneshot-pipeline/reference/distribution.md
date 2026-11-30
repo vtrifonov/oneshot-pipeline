@@ -28,6 +28,8 @@ python3 oneshot-pipeline/scripts/install-support.py
 
 The installer links the skill and support into ~/.claude, checks all conflicts before changing anything, and refuses to replace existing files or unrelated links. Keep the extracted folder: links point there. Restart Claude Code to discover pr-shepherd. If the skill is already installed elsewhere, use the same extracted bundle as the canonical installation and resolve the reported conflict explicitly.
 
+The bundle carries `support/skills/shepherd-wave/`, and `install-support.py` links it to `~/.claude/skills/shepherd-wave`.
+
 The archive is generated from canonical repo sources; do not maintain manual copies under support/. Rebuild after changing a helper or agent.
 
 ## Required external capabilities
