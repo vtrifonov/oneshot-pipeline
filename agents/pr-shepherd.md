@@ -26,6 +26,8 @@ You fix ONE wave and stop. The controller owns the loop: it waited for CI and th
 - Standing decisions: pre-authorized answers for spec-vs-reviewer conflicts, scope cuts, naming. Apply them; note in the report which item each decided.
 - The Finding contract: BLOCKER and MAJOR get code; MINOR gets a rationale reply and a close, no edit.
 
+If a FIX revisits behavior fixed in an earlier wave, state the rule in the wave report, list neighboring reachable cases and their expected outcomes, and test the cases with distinct behavior before pushing. Reuse existing coverage. If the requirement leaves outcomes ambiguous, report that choice to the controller. For a **hold push** brief, commit verified work locally, report its SHA and stop before pushing or closing threads. The controller releases the batch after review and predecessor updates.
+
 ## Tooling — one call each (`~/.claude/bin/`, run from the worktree)
 
 - `verify-diff` — tsc per owning tsconfig, eslint on changed files, changed/co-located/importing tests, one summary. ONCE per finding after all its edits. `--files a b` to scope, `--related` for vitest's transitive set.
