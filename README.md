@@ -39,30 +39,34 @@ all threads are resolved, and required audits finish.
 
 ```mermaid
 flowchart TD
-    setup["0 · Set up worktree and choose run options"]
-    setup -->|Brainstorm| design["1 · Design agent runs brainstorming<br/>You approve the design and PR set"]
-    design -->|Approved design brief| spec["2 · Spec agent writes the spec"]
+    setup["0 · Set up worktree and choose run options<br/>Choose Fable or no-Fable"]
+    setup -->|Brainstorm| design["1 · Brainstorm and approve design<br/>Fable (Opus in no-Fable mode)"]
+    design -->|Approved design brief| spec["2 · Opus writes the spec"]
     setup -->|Skip brainstorming: use request as brief| spec
-    spec --> plan["3–4 · Review spec and write plan"]
-    plan -->|Standard, full lane| panel["5 · Review plan"]
-    plan -->|Quick| quick["6 · Quick: inline TDD<br/>Controller implements each task"]
-    plan -->|Standard, lite lane| standard
+    spec --> specReview["3 · Review the spec"]
+    specReview --> author["4 · Write the plan<br/>Fable (Opus in no-Fable mode)"]
+    author -->|Standard, full lane| panel["5 · Review plan"]
+    author -->|Quick| quick["6 · Quick: inline TDD<br/>Controller implements each task"]
+    author -->|Standard, lite lane| standard
     panel --> standard["6 · Standard: subagent-driven TDD<br/>Small lite-lane changes may run inline"]
     quick --> review["7 · Independent code review"]
     standard --> review
     review --> gates["8 · Run checks, confirm lane and size,<br/>run configured pre-PR reviews"]
     gates --> open["9 · Open PR when push gates pass"]
     open --> check{"10 · Check current head"}
-    check -->|Fix needed, within budget| fix["Fix actionable findings<br/>Test neighboring cases on repeats"]
+    check -->|Fix needed, within budget| fix["Fix actionable findings with Opus<br/>Escalation: Fable (Opus in no-Fable mode)<br/>Test neighboring cases on repeats"]
     fix --> push["Verify and push once<br/>Batch pending stack changes after review"]
     push --> check
     check -->|Four waves used, more work| owner["Owner decides next step"]
     owner -->|Decision recorded| check
     check -->|Green, approved, threads and audits clear| done(["11 · Record metrics · ready for you to merge"])
 
+    classDef modelRole fill:#34313d,stroke:#d4a72c,stroke-width:3px,color:#fff
+    class author,fix modelRole
     classDef decision fill:#0969da,stroke:#0550ae,color:#fff
     classDef finish fill:#1a7f37,stroke:#116329,color:#fff
     class design,owner decision
+    style design stroke:#d4a72c,stroke-width:3px
     classDef inlineTdd fill:#8250df,stroke:#6639ba,color:#fff
     class quick inlineTdd
     class done finish
