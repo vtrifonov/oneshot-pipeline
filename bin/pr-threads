@@ -111,9 +111,12 @@ if [ "$ALL" = 1 ]; then SEL="$THREADS"; else SEL=$(printf '%s\n' "$THREADS" | jq
 COUNT=$(printf '%s\n' "$SEL" | grep -c .)
 SUFFIX=""
 if [ -n "$AUTHORS" ]; then
+    # Count only unresolved threads as "from other authors", also under --all.
+    UNRES_BEFORE=$(printf '%s\n' "$SEL" | jq -c 'select(.isResolved==false)' | grep -c .)
     SEL=$(printf '%s\n' "$SEL" | jq -c --argjson list "$LIST_JSON" "$NORM_DEF"'select(.comments.nodes[0].author.__typename=="Bot" and ((.comments.nodes[0].author.login // "") | norm | IN($list[])))')
     KEPT=$(printf '%s\n' "$SEL" | grep -c .)
-    SUFFIX=" (authors: ${AUTHORS}; $((COUNT - KEPT)) unresolved from other authors not listed)"
+    UNRES_KEPT=$(printf '%s\n' "$SEL" | jq -c 'select(.isResolved==false)' | grep -c .)
+    SUFFIX=" (authors: ${AUTHORS}; $((UNRES_BEFORE - UNRES_KEPT)) unresolved from other authors not listed)"
     COUNT=$KEPT
 fi
 

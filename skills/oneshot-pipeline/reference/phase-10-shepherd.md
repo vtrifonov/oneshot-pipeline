@@ -14,7 +14,7 @@ Inside a oneshot run (a session that has written `/tmp/<slug>/timeline.txt` in t
 - The wave file goes under the run directory (`/tmp/<slug>/`).
 - Append dispositions and evidence to the ledger. Size skips/refusals block completion even with zero findings.
 - Model per SKILL.md § Model matrix: `opus` at `high`. Dispatch on `fable` only when the wave holds a thread reopened after an earlier fix, or a finding the previous fixer disputed and the reviewer upheld, and say so in the brief with `Escalated after: <wave and thread>` (`effort-guard` denies a `fable` fixer without it). No-fable mode stays on `opus`.
-- Before the fixer's push, apply § Liveness and limits' size budget.
+- The step 9 brief carries § Liveness and limits' size-budget line: the fixer checks the budget on its own diff before it pushes, with the same stop rule as protected paths.
 - A `conflicts` request from outside: merge the base into the PR branch, resolve, push. A `fix-check` request from outside: a bounded `rerun-failed`, then a dispatched fixer given the check evidence; never `shepherd-wave`.
 
 #### 10b. Optional Workflow loop
