@@ -39,34 +39,40 @@ all threads are resolved, and required audits finish.
 
 ```mermaid
 flowchart TD
-    setup["0 · Set up worktree and choose run options"]
-    setup -->|Brainstorm| design["1 · Approve design and PR set"]
-    setup -->|Skip brainstorm| brief["1 · Use complete request as brief"]
-    design --> spec["2–4 · Write and review spec, then plan"]
-    brief --> spec
-    spec -->|Standard, full lane| panel["5 · Review plan"]
-    spec -->|Quick| quick["6 · Quick: inline TDD<br/>Controller implements each task"]
-    spec -->|Standard, lite lane| standard
+    setup["0 · Set up worktree and choose run options<br/>Choose Fable or no-Fable"]
+    setup -->|Brainstorm| design["1 · Brainstorm and approve design<br/>Fable (Opus in no-Fable mode)"]
+    design -->|Approved design brief| spec["2 · Opus writes the spec"]
+    setup -->|Skip brainstorming: use request as brief| spec
+    spec --> specReview["3 · Review the spec"]
+    specReview --> author["4 · Write the plan<br/>Fable (Opus in no-Fable mode)"]
+    author -->|Standard, full lane| panel["5 · Review plan"]
+    author -->|Quick| quick["6 · Quick: inline TDD<br/>Controller implements each task"]
+    author -->|Standard, lite lane| standard
     panel --> standard["6 · Standard: subagent-driven TDD<br/>Small lite-lane changes may run inline"]
     quick --> review["7 · Independent code review"]
     standard --> review
     review --> gates["8 · Run checks, confirm lane and size,<br/>run configured pre-PR reviews"]
     gates --> open["9 · Open PR when push gates pass"]
     open --> check{"10 · Check current head"}
-    check -->|Fix needed, within budget| fix["Fix actionable findings<br/>Test neighboring cases on repeats"]
+    check -->|Fix needed, within budget| fix["Fix actionable findings with Opus<br/>Escalation: Fable (Opus in no-Fable mode)<br/>Test neighboring cases on repeats"]
     fix --> push["Verify and push once<br/>Batch pending stack changes after review"]
     push --> check
     check -->|Four waves used, more work| owner["Owner decides next step"]
     owner -->|Decision recorded| check
     check -->|Green, approved, threads and audits clear| done(["11 · Record metrics · ready for you to merge"])
 
+    classDef modelRole fill:#34313d,stroke:#d4a72c,stroke-width:3px,color:#fff
+    class author,fix modelRole
     classDef decision fill:#0969da,stroke:#0550ae,color:#fff
     classDef finish fill:#1a7f37,stroke:#116329,color:#fff
     class design,owner decision
+    style design stroke:#d4a72c,stroke-width:3px
     classDef inlineTdd fill:#8250df,stroke:#6639ba,color:#fff
     class quick inlineTdd
     class done finish
 ```
+
+With `brainstorm=skip`, the controller records the request as the design brief and passes it directly to the spec agent. The agent writes the spec, including any decisions beyond the request. Only the full brainstorm path invokes `superpowers:brainstorming` and asks for design approval.
 
 Quick mode starts Phase 6 with inline TDD and switches to subagents if the diff grows.
 Standard mode normally uses subagents; a small lite-lane change can use inline TDD.
