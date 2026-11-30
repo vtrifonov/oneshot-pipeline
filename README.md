@@ -113,6 +113,7 @@ tell the pipeline to forget the frontend-design setting for the repo.
 | Path | Contents |
 |---|---|
 | `skills/oneshot-pipeline/` | The pipeline skill, its phase references, and support scripts |
+| `skills/shepherd-wave/` | Runs one review wave on one open PR and stops; the entry point an outside driver calls |
 | `skills/split-large-pr/` | Splits an oversized PR into smaller stacked PRs that can each be tested on their own |
 | `agents/pr-shepherd.md` | Fixes one prepared review wave, pushes once, then stops |
 | `bin/` | CLI helpers (below), shared library, and tests |
@@ -126,7 +127,7 @@ tell the pipeline to forget the frontend-design setting for the repo.
 | `review-wait` | Blocks until the AI reviewer posts any APPROVED or CHANGES_REQUESTED review on the current head |
 | `thread-watch` | Blocks until any reviewer (not just the AI bot) leaves an unresolved thread on one or more PRs, or a PR becomes CONFLICTING |
 | `audit-wait` | Waits for bot audits of threads closed by the author; `--trigger` posts the one `/ai-review` comment a no-push close needs |
-| `pr-threads` | Lists every unresolved thread with the code excerpt and related tests, in one call |
+| `pr-threads` | Lists every unresolved thread with the code excerpt and related tests, in one call; `--authors` keeps only listed bot authors |
 | `pr-thread-close` | Replies, resolves, and confirms a thread is closed, in one call |
 | `rerun-failed` | Reruns flaky jobs and waits until GitHub stops showing the stale failure |
 | `verify-diff` | Scoped tsc, lint (oxlint or eslint, from the repo config) and tests for only the files that changed |
@@ -280,6 +281,14 @@ The installer checks every conflict before it creates any links, and it never re
 files. The prerequisites above still apply.
 
 </details>
+
+## Driving waves from outside
+
+The whole contract is sending the session the request to run `shepherd-wave <owner>/<repo> <number>`. The skill runs one review wave on that PR and stops.
+
+- Set the adapter's Wave trigger to `external` for the owner (organisation) whose PRs the driver serves. The session then arms no `review-wait` or `thread-watch` for them.
+- A 60-minute heartbeat in the session guards a dead driver: it runs `shepherd-wave` once, then checks Done.
+- Draft PRs stay `in-session`.
 
 ## Testing
 
