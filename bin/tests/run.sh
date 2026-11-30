@@ -130,6 +130,14 @@ out=$("$BIN/pr-threads" 9 --repo acme/widgets --authors '' 2>&1); rc=$?
 check "pr-threads --authors empty value" 64 "$rc" "$out" 'usage:'
 out=$("$BIN/pr-threads" 9 --repo acme/widgets --authors 2>&1); rc=$?
 check "pr-threads --authors missing value" 64 "$rc" "$out" 'usage:'
+out=$("$BIN/pr-threads" 9 --repo acme/widgets --authors --all 2>&1); rc=$?
+check "pr-threads --authors rejects a flag as its value" 64 "$rc" "$out" 'usage:'
+out=$("$BIN/pr-threads" 9 --repo acme/widgets --authors ' , ' 2>&1); rc=$?
+check "pr-threads --authors rejects a list of only commas" 64 "$rc" "$out" 'usage:'
+out=$(cd "$REPO" && "$BIN/pr-threads" 9 --repo acme/widgets --no-tests --authors example-reviewer --all 2>&1); rc=$?
+check "pr-threads --authors combines with --all" 0 "$rc" "$out" \
+    '# PR #9 \(acme/widgets\): all 4 review threads \(authors: example-reviewer; 2 unresolved from other authors not listed\)' 'BOTONE-body' 'BOTTWO-body'
+if printf '%s' "$out" | grep -qE 'USERSAME-body|USERCODEX-body'; then bad "pr-threads --authors --all drops User threads" "$out"; else ok; fi
 
 # ---------------------------------------------------------------- pr-thread-close
 : > "$GH_LOG"; rm -f "$GH_STATE/resolved"
