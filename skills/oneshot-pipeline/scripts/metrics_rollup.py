@@ -63,6 +63,8 @@ LENS_SCOPES = (
 )
 RECHECK_RE = re.compile(r"re-?check|re-?review")
 LENS_NOISE_RE = re.compile(r"\([^)]*\)|\bpr\s*\d+\w*|\b(spec|plan|code|task|review|pass|lens)\b")
+# Dispositions a later record may still change: an open question, or a parked Phase 10 thread.
+OPEN_DISPOSITIONS = ("unresolved", "parked")
 RETRO_PHASE_FACTOR = 2.0
 RETRO_PHASE_FLOOR = {"wall_s": 120, "output": 5000}  # a 20s phase at 2x its 6s median is noise
 RETRO_LENS_PASSES = 5
@@ -249,7 +251,7 @@ def summary_parts(files):
         if name == "run-summary.json" or SUMMARY_PART_RE.match(name):
             data = read_json(files[name])
             if isinstance(data, dict):
-                parts.append((name != "run-summary.json", to_int(data.get("pr_index")) or 0, name, data))
+                parts.append((name != "run-summary.json", pr_index_key(data.get("pr_index")), name, data))
     return [data for *_, data in sorted(parts, key=lambda p: p[:3])]
 
 
@@ -381,18 +383,65 @@ def failure_counts(notes):
     return counts
 
 
-def ledger_latest(records):
+def ledger_latest(records, conflicts=None):
     """Latest state per finding id, MERGED across its records.
 
     A ledger appends partial updates (`{"id": "P5-1", "status": "closed"}`), so the
     last record alone has no severity or disposition. Each later record overrides
-    only the fields it carries.
+    only the fields it carries, except the disposition: once a record sets a final
+    one (anything but `unresolved` or `parked`), a later record never changes it or
+    its `duplicate_of`. A closure record that carries a stale disposition (one that
+    flipped a duplicate back to accepted in a past run) is ignored for those two fields,
+    and its id is appended to `conflicts` when a list is passed.
     """
     latest = {}
     for rec in records:
-        if isinstance(rec, dict) and rec.get("id"):
-            latest.setdefault(rec["id"], {}).update(rec)
+        if not isinstance(rec, dict) or not rec.get("id"):
+            continue
+        current = latest.setdefault(rec["id"], {})
+        held = current.get("disposition")
+        if held and held not in OPEN_DISPOSITIONS:
+            changed = rec.get("disposition") not in (None, held) or (
+                "duplicate_of" in rec and rec["duplicate_of"] != current.get("duplicate_of"))
+            if changed and conflicts is not None and rec["id"] not in conflicts:
+                conflicts.append(rec["id"])
+            rec = {k: v for k, v in rec.items() if k not in ("disposition", "duplicate_of")}
+        current.update(rec)
     return latest
+
+
+def ledger_escapes(records):
+    """Accepted spec/plan BLOCKER/MAJOR by what would have caught them later, or None.
+
+    escape: `caught_later_by` none and no later lens or phase found it again (`rediscovered_by`
+    empty) -- nothing before merge would have caught it. rediscovered: `none`, but a later
+    reviewer found it again, so it was not a true escape. caught: a later gate (tsc, lint,
+    test, bot) would have found it.
+    """
+    counts = {"escape": 0, "rediscovered": 0, "caught": 0}
+    assessed = False
+    for rec in ledger_latest(records).values():
+        if not str(rec.get("disposition") or "").startswith("accepted"):
+            continue
+        if str(rec.get("severity") or "").upper() not in ("BLOCKER", "MAJOR"):
+            continue
+        later = str(rec.get("caught_later_by") or "").lower()
+        if not later or later == "unknown":
+            continue
+        assessed = True
+        if later != "none":
+            counts["caught"] += 1
+        elif rec.get("rediscovered_by"):
+            counts["rediscovered"] += 1
+        else:
+            counts["escape"] += 1
+    return counts if assessed else None
+
+
+def pr_index_key(value):
+    """Sort key for a PR index: 1 < 2 < 2a < 2b < 3; unknown sorts first."""
+    match = re.match(r"^\s*(\d+)\s*([a-z]?)\s*$", str(value or "").lower())
+    return (int(match.group(1)), match.group(2)) if match else (0, "")
 
 
 def ledger_accepted(records):
@@ -478,6 +527,8 @@ def build_run(run_dir, files, step_csv):
     reviews = read_jsonl(files["review-runs.jsonl"]) if "review-runs.jsonl" in files else []
     ledger = read_jsonl(files["review-ledger.jsonl"]) if "review-ledger.jsonl" in files else []
     backfill_accepted(reviews, ledger)
+    conflicts = []
+    ledger_latest(ledger, conflicts)
     rows = steps["rows"] if steps else []
     quality_notes = list(summary.get("metrics_quality_notes") or [])
     source_marker = run_dir / ".source"
@@ -505,6 +556,8 @@ def build_run(run_dir, files, step_csv):
         "steps_source": steps["source"] if steps else None,
         "review_passes": len(reviews),
         "ledger_accepted": ledger_accepted(ledger) if ledger else None,
+        "ledger_escapes": ledger_escapes(ledger) if ledger else None,
+        "ledger_conflicts": conflicts,
         "step_totals": step_totals(rows) if rows else (summary.get("step_metrics_totals") or None),
         "metrics_quality_notes": quality_notes,
         "failures": failure_counts(quality_notes + (steps["notes"] if steps else [])),
@@ -534,6 +587,7 @@ def csv_run_row(csv_row):
         "impl_mode": csv_row.get("impl_mode"), "status": None, "pr": csv_row.get("pr"),
         "jira": jira_of(csv_row.get("jira")), "policy_version": None, "has_summary": False,
         "has_steps": False, "steps_source": None, "review_passes": 0, "ledger_accepted": None,
+        "ledger_escapes": None, "ledger_conflicts": [],
         "step_totals": None, "metrics_quality_notes": [], "failures": failure_counts([]),
         "papercuts": {}, "csv": normalise_csv(csv_row),
     }
@@ -596,7 +650,8 @@ def review_row(rec, run):
     phase = str(rec.get("phase")) if rec.get("phase") is not None else None
     return {
         "run_id": run["run_id"], "date": run["date"], "lane": run["lane"], "mode": run["mode"],
-        "phase": phase, "reviewer_id": rec.get("reviewer_id"),
+        "phase": phase, "pr": str(rec["pr"]).lower() if rec.get("pr") not in (None, "") else None,
+        "reviewer_id": rec.get("reviewer_id"),
         "lens": canonical_lens(raw, phase, rec.get("pass_kind")), "lens_raw": raw,
         "pass_kind": rec.get("pass_kind"),
         "started_at": rec.get("started_at"), "elapsed_seconds": to_int(rec.get("elapsed_seconds")),
@@ -632,6 +687,10 @@ def cmd_rollup(args):
         seen_ids.add(run["run_id"])
         runs.append(run)
         pending.append((run, rows, passes))
+        if run["ledger_conflicts"]:
+            count = len(run["ledger_conflicts"])
+            notes.append(f"{run['run_id']}: {count} ledger record{'s' if count > 1 else ''} tried to change a final "
+                         f"disposition ({', '.join(run['ledger_conflicts'])}); the first final one is kept")
     for run_id, rows in step_csv.items():
         if run_id in seen_ids or not rows:
             continue
@@ -641,7 +700,8 @@ def cmd_rollup(args):
             "date": first.get("date"), "lane": first.get("lane"), "mode": first.get("mode"),
             "impl_mode": None, "status": None, "pr": None, "jira": jira_of(run_id), "policy_version": None,
             "has_summary": False, "has_steps": True, "steps_source": "step-metrics.csv",
-            "review_passes": 0, "ledger_accepted": None, "step_totals": step_totals(rows),
+            "review_passes": 0, "ledger_accepted": None, "ledger_escapes": None, "ledger_conflicts": [],
+            "step_totals": step_totals(rows),
             "metrics_quality_notes": [], "failures": failure_counts([]), "papercuts": {}, "csv": None,
         }
         seen_ids.add(run_id)

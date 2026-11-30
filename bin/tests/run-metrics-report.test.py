@@ -263,6 +263,91 @@ class ReportTest(unittest.TestCase):
         self.assertIn("PAUSE at 2026-10-20T10:01:30Z has no RESUME", out)
         self.assertIn("RESUME line without at=", out)
 
+    def add_agent(self, name, description, ts, output=100):
+        agent_dir = self.config / "projects" / "-proj" / "session-1" / "subagents"
+        write_jsonl(agent_dir / f"agent-{name}.jsonl", [
+            user(ts, "brief"),
+            assistant(ts, f"msg-{name}", "claude-sonnet-5-5", output, 0, "medium", f"req-{name}", 0, sidechain=True),
+        ])
+        (agent_dir / f"agent-{name}.meta.json").write_text(json.dumps(
+            {"description": description, "name": "general-purpose", "spawnDepth": 1}))
+
+    def mark(self, *args, env=None):
+        return subprocess.run(["python3", str(SCRIPT), "mark", self.slug, *args],
+                              env=env or self.env, text=True, capture_output=True)
+
+    def last_mark(self):
+        return (self.marks / "marks.tsv").read_text().splitlines()[-1].split("\t")
+
+    def test_task_mark_stores_the_matching_dispatch_description(self):
+        result = self.mark("task", "T1", "--agent", "  P6   t1 IMPLEMENTER ")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.last_mark()[1:], ["task", "T1", "p6 T1 implementer"])
+        # The pN PRx Tn/m prefix alone is enough; the rest of the text may differ.
+        self.add_agent("b1", "p6 PR2a T4-T6/9 implementer", f"{T0}35Z")
+        result = self.mark("task", "T5", "--agent", "p6 pr2a t4-t6/9 (tasks 4 to 6)")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.last_mark()[3], "p6 PR2a T4-T6/9 implementer")
+        out, all_rows = self.report()
+        tasks = sorted(r["step"] for r in all_rows if r["kind"] == "task")
+        self.assertEqual(tasks, ["T1 (p6 T1 implementer)", "T5 (p6 PR2a T4-T6/9 implementer)"])
+        self.assertNotIn("match no dispatch description", out)
+
+    def test_task_mark_that_matches_no_dispatch_fails_at_mark_time(self):
+        before = (self.marks / "marks.tsv").read_text()
+        result = self.mark("task", "T1", "--agent", "You are the implementer of task 1 of the plan")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("matches no dispatch description", result.stderr)
+        self.assertIn("p6 T1 implementer", result.stderr)   # the candidates are listed
+        self.assertEqual((self.marks / "marks.tsv").read_text(), before)
+
+    def test_task_mark_without_transcripts_is_written_with_a_warning(self):
+        env = {**os.environ, "CLAUDE_CONFIG_DIR": str(Path(self.temporary.name) / "empty")}
+        result = self.mark("task", "T1", "--agent", "p6 T1 implementer", env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("no dispatch descriptions found", result.stderr)
+        self.assertEqual(self.last_mark()[3], "p6 T1 implementer")
+
+    def test_report_matches_old_task_marks_by_prefix(self):
+        with (self.marks / "marks.tsv").open("a") as fh:
+            fh.write(f"{T0}31Z\ttask\tT1\tP6 T1 implementer (backfilled)\n")
+        out, all_rows = self.report()
+        self.assertEqual([r["step"] for r in all_rows if r["kind"] == "task"], ["T1 (p6 T1 implementer)"])
+        self.assertNotIn("match no dispatch description", out)
+
+    def test_pr_index_takes_a_letter_suffix(self):
+        (self.marks / "marks.tsv").write_text(
+            f"{T0}00Z\tphase\t0\n{T0}20Z\tphase\t6\n{T0}40Z\tphase\t7\tpr=2a\n2026-10-20T10:01:50Z\tdone\n")
+        agent_dir = self.config / "projects" / "-proj" / "session-1" / "subagents"
+        (agent_dir / "agent-r1.meta.json").write_text(json.dumps(
+            {"description": "p7 PR2a correctness/testing review", "name": "general-purpose", "spawnDepth": 1}))
+        (agent_dir / "agent-a1.meta.json").write_text(json.dumps(
+            {"description": "p6 PR2c T1 implementer", "name": "general-purpose", "spawnDepth": 1}))
+        out, all_rows = self.report()
+        phases = {(r["phase"], r["pr"]): r for r in all_rows if r["kind"] == "phase"}
+        self.assertEqual(phases[("7", "2a")]["step"], "phase 7 PR2a")
+        self.assertEqual(phases[("7", "2a")]["output"], 800 + 50)   # the reviewer, and m1 under the mark
+        self.assertEqual(phases[("6", "2c")]["output"], 1000)
+        agents = {r["step"]: r for r in all_rows if r["kind"] == "agent"}
+        self.assertEqual(agents["p6 PR2c T1 implementer"]["pr"], "2c")
+        skeleton = [json.loads(line) for line in (self.marks / "review-runs.skeleton.jsonl").read_text().splitlines()]
+        self.assertEqual((skeleton[0]["pr"], skeleton[0]["lens"]), ("2a", "code:correctness-testing"))
+        self.assertEqual(self.mark("phase", "10", "--pr", "2B").returncode, 0)
+        self.assertEqual(self.last_mark()[1:], ["phase", "10", "pr=2b"])
+        self.assertNotEqual(self.mark("phase", "10", "--pr", "two").returncode, 0)
+
+    def test_review_skeleton_leaves_out_fixers_probes_and_implementers(self):
+        self.add_agent("f1", "p7 PR2c recheck fixes", f"{T0}46Z")
+        self.add_agent("f2", "p10 PR2c flaky review-page test", f"{T0}47Z")
+        self.add_agent("f3", "p7 PR1 fix C-1 C-2", f"{T0}48Z")
+        self.add_agent("f4", "p10 PR1 CI probe for the review job", f"{T0}49Z")
+        self.add_agent("r2", "p7 PR1 recheck C-1", f"{T0}52Z")
+        self.add_agent("r3", "p8 PR1 pre-pr-aie review", f"{T0}54Z")
+        self.report()
+        skeleton = [json.loads(line) for line in (self.marks / "review-runs.skeleton.jsonl").read_text().splitlines()]
+        self.assertEqual([s["reviewer_id"] for s in skeleton],
+                         ["p7 correctness/testing review", "p7 PR1 recheck C-1", "p8 PR1 pre-pr-aie review"])
+
     def test_csv_carries_the_new_columns(self):
         csv_path = Path(self.temporary.name) / "step-metrics.csv"
         result = subprocess.run(["python3", str(SCRIPT), "report", self.slug, "--csv", str(csv_path),

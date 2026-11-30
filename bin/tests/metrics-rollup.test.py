@@ -297,6 +297,61 @@ class RollupTest(unittest.TestCase):
         self.assertEqual([r["lens"] for r in self.table("reviews") if r["run_id"] == "ab-1005-multi"],
                          ["code:correctness-testing"])
 
+    def ledger_path(self):
+        return self.runs / "2026-10-01-ab-1001-widgets" / "review-ledger.jsonl"
+
+    def test_a_later_record_never_flips_a_disposition(self):
+        with self.ledger_path().open("a") as fh:
+            for rec in [
+                # A closure record that carries a stale disposition: S1 stays a duplicate.
+                {"id": "S1", "disposition": "accepted", "status": "closed", "resolution_ref": "abc123"},
+                # unresolved is not final: deciding it later is not a conflict.
+                {"id": "U1", "severity": "MAJOR", "disposition": "unresolved", "status": "open"},
+                {"id": "U1", "disposition": "accepted", "status": "closed"},
+                # A Phase 10 thread: parked is not final either.
+                {"id": "62:901", "pr": 62, "thread": "901", "severity": "MAJOR", "triage": "FIX", "status": "open"},
+                {"id": "62:901", "disposition": "parked", "status": "open"},
+                {"id": "62:901", "disposition": "fixed", "status": "closed", "resolution_ref": "def456"},
+            ]:
+                fh.write(json.dumps(rec) + "\n")
+        out = self.rollup()
+        local = {r["run_id"]: r for r in self.table("runs")}["ab-1001-widgets"]
+        self.assertEqual(local["ledger_accepted"], {"BLOCKER": 1, "MAJOR": 3, "MINOR": 1})
+        self.assertEqual(local["ledger_conflicts"], ["S1"])
+        self.assertIn("ab-1001-widgets: 1 ledger record tried to change a final disposition (S1)", out)
+
+    def test_escape_counts_read_rediscovered_by(self):
+        with self.ledger_path().open("a") as fh:
+            for rec in [
+                {"id": "A1", "caught_later_by": "none"},
+                {"id": "A4", "caught_later_by": "none", "rediscovered_by": ["code:correctness-testing"]},
+                {"id": "A5", "caught_later_by": "test"},
+                {"id": "A2", "caught_later_by": "none"},   # rejected: not an accepted finding
+            ]:
+                fh.write(json.dumps(rec) + "\n")
+        self.rollup()
+        local = {r["run_id"]: r for r in self.table("runs")}["ab-1001-widgets"]
+        self.assertEqual(local["ledger_escapes"], {"escape": 1, "rediscovered": 1, "caught": 1})
+        gadgets = {r["run_id"]: r for r in self.table("runs")}["ab-1003-gadgets"]
+        self.assertIsNone(gadgets["ledger_escapes"])
+
+    def test_pr_index_takes_a_letter_suffix(self):
+        run = self.runs / "ab-1006-split"
+        run.mkdir()
+        for index, pr in (("2b", 73), (1, 71), ("2a", 72)):
+            (run / f"run-summary-pr{pr}.json").write_text(json.dumps({
+                "run_id": "ab-1006-split", "pr": pr, "pr_index": index, "lane": "full", "mode": "standard",
+                "approved_at": "2026-10-07T09:00:00Z", "metrics_quality_notes": []}))
+        rec = review("ab-1006-split", "p7 PR2a correctness-testing review", "0/1/0", phase="7",
+                     started="2026-10-07T10:00:00Z")
+        rec["pr"] = "2a"
+        write_jsonl(run / "review-runs.jsonl", [rec])
+        self.rollup()
+        split = {r["run_id"]: r for r in self.table("runs")}["ab-1006-split"]
+        self.assertEqual(split["prs"], [71, 72, 73])
+        row = next(r for r in self.table("reviews") if r["run_id"] == "ab-1006-split")
+        self.assertEqual((row["pr"], row["lens"]), ("2a", "code:correctness-testing"))
+
     def test_bad_sources_file_is_an_error(self):
         self.sources.write_text(json.dumps(["not", "an", "object"]))
         result = self.run_metrics("rollup", "--papercuts", str(self.papercuts))

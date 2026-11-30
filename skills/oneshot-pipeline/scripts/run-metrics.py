@@ -14,7 +14,13 @@ Four subcommands (rollup and show live in metrics_rollup.py):
   mark <slug> done             the run is over; report counts nothing after this
   mark <slug> task <label> --agent "<dispatch description>"
                                a subagent starts plan task <label> (e.g. T7); run BY the
-                               agent as the first command of each task it implements
+                               agent as the first command of each task it implements.
+                               --agent must name one of the run's dispatch descriptions,
+                               by full text (case and whitespace folded) or by its
+                               'pN PRx Tn/m' prefix; the mark stores that exact
+                               description, and fails when none matches. With no
+                               readable transcripts it warns and writes the mark as given
+  --pr K                       a PR index, digits with an optional letter: 2, 2a, 2b
   any mark takes --at <ISO>    to backfill a boundary (e.g. from a commit time)
 
   report <slug> [--run-id ID] [--mode M] [--lane L] [--csv PATH] [--no-csv]
@@ -68,9 +74,11 @@ run's rows in <skill-dir>/step-metrics.csv (one row per agent, task, inline
 step, controller-per-phase, phase and total). Prints a compact table.
 
 Also writes /tmp/<slug>/review-runs.skeleton.jsonl: one review-policy record
-per agent whose description names a review or recheck, with time and tokens
-filled and the finding fields null for the controller to fill from the
-ledger. With --artifacts DIR, a missing DIR/review-runs.jsonl is a note.
+per agent whose description names a review or recheck, with its PR index, time
+and tokens filled and the finding fields null for the controller to fill from
+the ledger. An agent whose description also names fixing, a flake, a probe, an
+implementer, a shepherd or wave, a merge, rebase or trim is not a review pass
+and stays out ("p7 PR2c recheck fixes", "p10 flaky review-page test"). With --artifacts DIR, a missing DIR/review-runs.jsonl is a note.
 
 A file the controller itself edited during Phase 10 is a note too, unless it is
 run bookkeeping (scratch paths, Claude config, the --artifacts directory):
@@ -102,11 +110,19 @@ TOKEN_KEYS = ["input", "cache_write", "cache_read", "output"]
 EXTRA_KEYS = ["thinking_tokens", "thinking_s", "latency_s"]
 HUMAN_GAP_S = 30
 IDLE_GAP_S = 120
-REVIEW_STEP = re.compile(r"review|recheck", re.IGNORECASE)
+# A review pass: the words review or recheck ("ReviewPage" is not one). An agent whose description
+# also names fixing, a flake, a probe or implementing is not a review pass, whatever else it says:
+# "p7 PR2c recheck fixes" applies recheck findings, "p10 flaky review-page test" chases a flake.
+REVIEW_STEP = re.compile(r"\b(review|recheck|re-review)\b", re.IGNORECASE)
+NOT_REVIEWER = re.compile(r"\b(fix|fixes|fixer|fixing|flake|flaky|probe|implement|implementer|implementing|"
+                          r"shepherd|wave|merge|rebase|trim)\b", re.IGNORECASE)
 # Dispatch descriptions start with the phase they belong to: "p7 security review", "p6 PR2 T3/8 implementer".
 PHASE_PREFIX = re.compile(r"^p(\d{1,2})\b")
-# The PR index in a description ("p6 PR2 T3/8 implementer"); "PR 23712" is a PR number, not an index.
-PR_INDEX = re.compile(r"\bPR(\d{1,2})\b")
+# The PR index in a description ("p6 PR2 T3/8 implementer", "p7 PR2a review"); "PR 23712" is a PR number.
+PR_INDEX = re.compile(r"\bPR(\d{1,2}[a-z]?)\b")
+PR_INDEX_VALUE = re.compile(r"^\d{1,2}[a-z]?$")
+# The task prefix of a description, normalised: "p6 pr2a t4-t6/9", "p6 t10/15", "p6 t4-5/15".
+TASK_PREFIX = re.compile(r"^p\d{1,2}(?: pr ?\d{1,2}[a-z]?)? t\d+(?:-t?\d+)?(?:/\d+)?(?=\s|$)")
 EDIT_TOOLS = ("Edit", "MultiEdit", "Write", "NotebookEdit")
 BOOKKEEPING_PATHS = ("/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/")
 PAUSE_LINE = re.compile(r"^\s*(PAUSE|RESUME)\b(.*)$")
@@ -129,6 +145,74 @@ def projects_root():
     return pathlib.Path(config) / "projects"
 
 
+def norm_desc(text):
+    """Case and whitespace folded: '  P6   t1 IMPLEMENTER ' -> 'p6 t1 implementer'."""
+    return " ".join((text or "").lower().split())
+
+
+def task_prefix(text):
+    """The 'pN PRx Tn/m' prefix of a description, normalised ('p6 pr2a t4-t6/9'), or None."""
+    match = TASK_PREFIX.match(norm_desc(text))
+    return match.group(0).replace(" pr ", " pr") if match else None
+
+
+def match_description(label, candidates, at=None):
+    """The dispatch description a task mark's --agent text names, or None.
+
+    candidates: (description, started) pairs. An exact match after folding case and whitespace
+    wins; otherwise the 'pN PRx Tn/m' prefixes must be equal. Among several matches (a fix agent
+    shares its task's prefix, a retry shares its description) the latest one started by `at`.
+    """
+    key = norm_desc(label)
+    pool = [c for c in candidates if norm_desc(c[0]) == key]
+    if not pool:
+        prefix = task_prefix(label)
+        pool = [c for c in candidates if prefix and task_prefix(c[0]) == prefix]
+    if not pool:
+        return None
+    if at is not None:
+        pool = [c for c in pool if c[1] <= at] or pool
+    return max(pool, key=lambda c: c[1])[0]
+
+
+def dispatch_descriptions(slug, start):
+    """(description, started) for every agent of the run's controller sessions, from .meta.json."""
+    out = []
+    for session in find_sessions(slug, start):
+        for meta_path in sorted((session.parent / session.stem / "subagents").glob("agent-*.meta.json")):
+            try:
+                meta = json.loads(meta_path.read_text())
+                started = dt.datetime.fromtimestamp(meta_path.stat().st_mtime, dt.timezone.utc)
+            except (OSError, ValueError):
+                continue
+            description = meta.get("description") or meta.get("name")
+            if description:
+                out.append((description, started))
+    return out
+
+
+def resolve_task_agent(slug, agent, when):
+    """The exact dispatch description a task mark names; exits when it names none."""
+    path = run_dir(slug) / "marks.tsv"
+    start = when - dt.timedelta(days=2)
+    if path.exists():
+        first = next((line.split("\t")[0] for line in path.read_text().splitlines() if line.strip()), None)
+        if first:
+            start = min(start, parse_ts(first))
+    candidates = dispatch_descriptions(slug, start)
+    if not candidates:
+        print(f"warning: no dispatch descriptions found for {slug} (no controller transcript names "
+              f"'run-metrics.py mark {slug} '); the task mark is written unchecked", file=sys.stderr)
+        return agent
+    found = match_description(agent, candidates, when)
+    if found:
+        return found
+    named = sorted({d for d, _ in candidates if PHASE_PREFIX.match(norm_desc(d))})
+    shown = "\n  ".join(named[-15:]) or "(none with a pN prefix)"
+    sys.exit(f"mark task: --agent {agent!r} matches no dispatch description of this run, by full text or by "
+             f"its 'pN PRx Tn/m' prefix. Pass your exact dispatch description. Recent descriptions:\n  {shown}")
+
+
 def cmd_mark(args):
     if args.kind in ("start", "end") and not args.label:
         sys.exit(f"mark {args.kind} needs a step label")
@@ -139,10 +223,15 @@ def cmd_mark(args):
     if args.pr and args.kind != "phase":
         sys.exit("--pr goes on a phase mark only")
     if args.pr:
-        args.agent = f"pr={int(args.pr)}"
+        index = args.pr.strip().lower()
+        if not PR_INDEX_VALUE.match(index):
+            sys.exit(f"--pr takes a PR index such as 2 or 2a, not {args.pr!r}")
+        args.agent = f"pr={index.lstrip('0') or '0'}"
     when = now_iso()
     if args.at:
         when = parse_ts(args.at).astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if args.kind == "task":
+        args.agent = resolve_task_agent(args.slug, args.agent, parse_ts(when))
     agent = (args.agent or "").replace("\t", " ")
     path = run_dir(args.slug) / "marks.tsv"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -208,10 +297,15 @@ def task_rows(base, phase, step, agent_marks, messages, phase_basis="mark", paus
     return out
 
 
-def review_skeleton(run_id, phase, step, agent_id, first, last, tokens):
+def is_review_pass(step):
+    """A reviewer or recheck pass, not a fixer, flake chaser, CI probe or implementer that names one."""
+    return bool(REVIEW_STEP.search(step or "")) and not NOT_REVIEWER.search(step or "")
+
+
+def review_skeleton(run_id, phase, step, agent_id, first, last, tokens, pr=""):
     return {
         "schema_version": 1, "policy_version": "2026-09-risk-panels", "run_id": run_id,
-        "phase": phase, "reviewer_id": step, "agent_id": agent_id,
+        "phase": phase, "pr": pr or None, "reviewer_id": step, "agent_id": agent_id,
         "lens": metrics_rollup.canonical_lens(step, phase, "recheck" if "recheck" in step.lower() else "initial"),
         "artifact_revision": None, "pass_kind": "recheck" if "recheck" in step.lower() else "initial",
         "started_at": iso(first), "finished_at": iso(last),
@@ -569,6 +663,15 @@ def cmd_report(args):
             agents.append((agent_path.stem, meta, agent_msgs))
     controller_msgs.sort(key=lambda m: m["ts"])
     controller_events.sort(key=lambda e: e[0])
+    # Task marks join their agent by description: exact after folding case and whitespace, else by the
+    # 'pN PRx Tn/m' prefix, so a backfilled or slightly misspelled --agent still finds its agent.
+    candidates = [(meta.get("description") or meta.get("name") or agent_id, msgs[0]["ts"])
+                  for agent_id, meta, msgs in agents]
+    resolved = collections.defaultdict(list)
+    for agent, agent_marks in task_marks.items():
+        step = match_description(agent, candidates, min(ts for ts, _ in agent_marks))
+        resolved[step or agent].extend(agent_marks)
+    task_marks = {step: sorted(agent_marks) for step, agent_marks in resolved.items()}
 
     phase_tokens = collections.defaultdict(empty_tokens)
     phase_msgs = collections.Counter()
@@ -630,8 +733,8 @@ def cmd_report(args):
         if task_marks.get(step):
             rows.extend(task_rows(agent_base, phase, step, task_marks.pop(step), messages, phase_basis=basis,
                                   pauses=pauses))
-        if REVIEW_STEP.search(step):
-            reviews.append(review_skeleton(base["run_id"], phase, step, agent_id, first, last, tokens))
+        if is_review_pass(step):
+            reviews.append(review_skeleton(base["run_id"], phase, step, agent_id, first, last, tokens, pr=key[1]))
     for agent in task_marks:
         notes.append(f"task marks for agent {agent!r} match no dispatch description")
     if run_keys:
