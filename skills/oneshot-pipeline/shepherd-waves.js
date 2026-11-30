@@ -19,7 +19,7 @@ if (!a.pr || !a.worktree) throw new Error('args.pr and args.worktree are require
 const PR = String(a.pr)
 const WT = a.worktree
 const SLUG = a.slug || `pr-${PR}`
-const MAX_WAVES = a.maxWaves || 6
+const MAX_WAVES = a.maxWaves || 4
 const REPORT_DIR = a.reportDir || `/tmp/${SLUG}`
 const FIX_MODEL = a.fixModel || 'opus'
 const FIX_EFFORT = a.fixEffort ? { effort: a.fixEffort } : {}
