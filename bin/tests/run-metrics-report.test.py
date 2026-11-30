@@ -233,6 +233,36 @@ class ReportTest(unittest.TestCase):
                              env=self.env, text=True, capture_output=True)
         self.assertNotEqual(bad.returncode, 0)
 
+    def test_pause_to_resume_is_excluded_wait(self):
+        # Usage-limit stop 10:00:36 -> 10:01:00 inside the 28s -> 1:08 controller gap (an agent
+        # notification ends it, so without the pause it is neither human wait nor idle).
+        (self.marks / "timeline.txt").write_text(
+            "approved=2026-10-20T09:00:00Z\n"
+            "PAUSE reason=usage-limit at=2026-10-20T10:00:36Z\n"
+            "RESUME at=2026-10-20T10:01:00Z\n")
+        out, all_rows = self.report()
+        p6 = next(r for r in all_rows if r["kind"] == "controller" and r["phase"] == "6")
+        self.assertEqual(p6["human_wait_s"], 24 + 35)   # the pause, plus the typed "continue" gap
+        self.assertEqual(p6["idle_s"], 0)
+        agents = {r["step"]: r for r in all_rows if r["kind"] == "agent"}
+        self.assertEqual(agents["p6 T1 implementer"]["active_s"], 3)   # messages 33 -> 40, less 36 -> 40
+        total = next(r for r in all_rows if r["kind"] == "total")
+        self.assertEqual(total["human_wait_s"], 59)
+        self.assertIn("note: 1 PAUSE/RESUME window in timeline.txt (usage-limit 24s) counted as human_wait_s", out)
+
+    def test_pause_without_resume_runs_to_the_end_of_the_window(self):
+        (self.marks / "timeline.txt").write_text(
+            "PAUSE reason=api-error at=2026-10-20T10:01:30Z\n"
+            "RESUME\n")
+        out, all_rows = self.report()
+        p6 = next(r for r in all_rows if r["kind"] == "controller" and r["phase"] == "6")
+        # 1:08 -> 1:43 ends on a typed message, so the whole gap stays human wait; the pause inside it
+        # (1:30 -> the done mark) is not counted twice.
+        self.assertEqual(p6["human_wait_s"], 35)
+        self.assertIn("(api-error 20s)", out)   # 1:30 -> the done mark at 1:50
+        self.assertIn("PAUSE at 2026-10-20T10:01:30Z has no RESUME", out)
+        self.assertIn("RESUME line without at=", out)
+
     def test_csv_carries_the_new_columns(self):
         csv_path = Path(self.temporary.name) / "step-metrics.csv"
         result = subprocess.run(["python3", str(SCRIPT), "report", self.slug, "--csv", str(csv_path),

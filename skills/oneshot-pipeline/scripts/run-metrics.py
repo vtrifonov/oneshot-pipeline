@@ -46,6 +46,11 @@ Claude Code transcripts, so nothing has to be logged by hand per agent:
   PR numbers), or their agents land in each other's tables. Controller rows
   cannot be split that way; the note says so.
 
+Pauses: `PAUSE reason=usage-limit|api-error at=<iso>` and `RESUME at=<iso>` lines in
+/tmp/<slug>/timeline.txt mark a stop on a usage limit or an API outage. Like a human wait,
+that time is excluded: inside a controller gap it counts as human_wait_s (never idle_s),
+and it is taken out of agent and task active_s. A PAUSE with no RESUME runs to the end.
+
 Only messages between the first mark and the done mark (or now) count. Usage
 is deduplicated per API message id. Tokens are split into input (uncached),
 cache_write, cache_read and output, per model. Each row also carries the
@@ -104,6 +109,7 @@ PHASE_PREFIX = re.compile(r"^p(\d{1,2})\b")
 PR_INDEX = re.compile(r"\bPR(\d{1,2})\b")
 EDIT_TOOLS = ("Edit", "MultiEdit", "Write", "NotebookEdit")
 BOOKKEEPING_PATHS = ("/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/")
+PAUSE_LINE = re.compile(r"^\s*(PAUSE|RESUME)\b(.*)$")
 
 
 def now_iso():
@@ -179,7 +185,12 @@ def agent_matches(step, keys):
     return any(key.lower() in (step or "").lower() for key in keys)
 
 
-def task_rows(base, phase, step, agent_marks, messages, phase_basis="mark"):
+def active_seconds(first, last, pauses=()):
+    """first -> last, less the time inside PAUSE -> RESUME windows."""
+    return round((last - first).total_seconds() - paused_seconds(first, last, pauses))
+
+
+def task_rows(base, phase, step, agent_marks, messages, phase_basis="mark", pauses=()):
     """Split one agent's messages at its task marks; earlier messages go to the first task."""
     out = []
     for i, (mark_ts, label) in enumerate(agent_marks):
@@ -192,7 +203,7 @@ def task_rows(base, phase, step, agent_marks, messages, phase_basis="mark"):
         first, last = inside[0]["ts"], inside[-1]["ts"]
         out.append(row(base, phase=phase, phase_basis=phase_basis, kind="task", step=f"{label} ({step})",
                        agent_type="", model=fmt_model(models), depth="", started_at=iso(first),
-                       ended_at=iso(last), wall_s="", active_s=round((last - first).total_seconds()),
+                       ended_at=iso(last), wall_s="", active_s=active_seconds(first, last, pauses),
                        human_wait_s="", idle_s="", messages=len(inside), tokens=tokens))
     return out
 
@@ -399,15 +410,72 @@ def summarize(messages):
     return tokens, models
 
 
-def gaps(events, phase_marks):
-    """Per-phase human-wait and idle seconds from gaps between controller entries."""
+def read_pauses(slug, start, end):
+    """(windows, notes): PAUSE -> RESUME windows from timeline.txt, clipped to [start, end].
+
+    The controller appends `PAUSE reason=usage-limit|api-error at=<iso>` when it stops on a
+    usage limit or an API outage, and `RESUME at=<iso>` when it carries on. A PAUSE with no
+    RESUME runs to the end of the report window.
+    """
+    path = run_dir(slug) / "timeline.txt"
+    if not path.exists():
+        return [], []
+    notes = []
+    events = []
+    for line in path.read_text(errors="replace").splitlines():
+        match = PAUSE_LINE.match(line)
+        if not match:
+            continue
+        fields = dict(re.findall(r"(\w+)=(\S+)", match.group(2)))
+        if "at" not in fields:
+            notes.append(f"{match.group(1)} line without at=<iso> in timeline.txt: {line.strip()!r}")
+            continue
+        try:
+            when = parse_ts(fields["at"]).astimezone(dt.timezone.utc)
+        except ValueError:
+            notes.append(f"{match.group(1)} line with an unreadable at= in timeline.txt: {line.strip()!r}")
+            continue
+        events.append((when, match.group(1), fields.get("reason") or "unknown"))
+    windows = []
+    open_pause = None
+    for when, kind, reason in sorted(events, key=lambda e: e[0]):
+        if kind == "PAUSE" and open_pause is None:
+            open_pause = (when, reason)
+        elif kind == "RESUME" and open_pause is not None:
+            windows.append((open_pause[0], when, open_pause[1]))
+            open_pause = None
+        elif kind == "RESUME":
+            notes.append(f"RESUME at {iso(when)} has no open PAUSE in timeline.txt")
+    if open_pause is not None:
+        notes.append(f"PAUSE at {iso(open_pause[0])} has no RESUME: counted to the end of the report window")
+        windows.append((open_pause[0], end, open_pause[1]))
+    clipped = [(max(a, start), min(b, end), reason) for a, b, reason in windows if min(b, end) > max(a, start)]
+    return clipped, notes
+
+
+def paused_seconds(first, last, pauses):
+    """Seconds of [first, last] inside PAUSE -> RESUME windows."""
+    return sum(max(0.0, (min(last, b) - max(first, a)).total_seconds()) for a, b, _ in pauses)
+
+
+def gaps(events, phase_marks, pauses=()):
+    """Per-phase human-wait and idle seconds from gaps between controller entries.
+
+    A usage-limit or API-outage pause is excluded wait, like a human one: the part of a gap
+    inside a PAUSE -> RESUME window counts as human wait, never as idle.
+    """
     human = collections.Counter()
     idle = collections.Counter()
     for prev, cur in zip(events, events[1:]):
         gap = (cur[0] - prev[0]).total_seconds()
         phase = phase_at(phase_marks, prev[0])
+        paused = paused_seconds(prev[0], cur[0], pauses)
         if cur[2] and gap >= HUMAN_GAP_S:
             human[phase] += gap
+        elif paused:
+            human[phase] += paused
+            if gap - paused >= IDLE_GAP_S:
+                idle[phase] += gap - paused
         elif gap >= IDLE_GAP_S:
             idle[phase] += gap
     return human, idle
@@ -468,6 +536,15 @@ def cmd_report(args):
     }
     rows = []
     notes = []
+    pauses, pause_notes = read_pauses(args.slug, start, end)
+    notes.extend(pause_notes)
+    if pauses:
+        by_reason = collections.Counter()
+        for a, b, reason in pauses:
+            by_reason[reason] += (b - a).total_seconds()
+        notes.append(f"{len(pauses)} PAUSE/RESUME window{'s' if len(pauses) > 1 else ''} in timeline.txt ("
+                     + ", ".join(f"{reason} {round(s)}s" for reason, s in sorted(by_reason.items()))
+                     + ") counted as human_wait_s and taken out of agent and task active_s")
     if not sessions:
         notes.append(f"no controller transcript under {projects_root()} contains 'run-metrics.py mark {args.slug} '")
 
@@ -517,7 +594,7 @@ def cmd_report(args):
         add_tokens(phase_tokens[phase], message["tokens"])
         phase_msgs[phase] += 1
 
-    human, idle = gaps(controller_events, phase_marks)
+    human, idle = gaps(controller_events, phase_marks, pauses)
     for key, messages in controller_by_phase.items():
         tokens, models = summarize(messages)
         phase, pr = key
@@ -548,10 +625,11 @@ def cmd_report(args):
                         agent_type=meta.get("name") or meta.get("agentType") or "",
                         model=fmt_model(models), depth=meta.get("spawnDepth", 1),
                         started_at=iso(first), ended_at=iso(last), wall_s="",
-                        active_s=round((last - first).total_seconds()), human_wait_s="", idle_s="",
+                        active_s=active_seconds(first, last, pauses), human_wait_s="", idle_s="",
                         messages=len(messages), tokens=tokens))
         if task_marks.get(step):
-            rows.extend(task_rows(agent_base, phase, step, task_marks.pop(step), messages, phase_basis=basis))
+            rows.extend(task_rows(agent_base, phase, step, task_marks.pop(step), messages, phase_basis=basis,
+                                  pauses=pauses))
         if REVIEW_STEP.search(step):
             reviews.append(review_skeleton(base["run_id"], phase, step, agent_id, first, last, tokens))
     for agent in task_marks:

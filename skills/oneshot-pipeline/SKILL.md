@@ -28,6 +28,8 @@ After the brainstorm approval checkpoint, run fully autonomously. Do not check i
 
 **Controller discipline.** The controller does not Read source files or whole specs/plans: it delegates the reading, or uses targeted `rg` and line ranges (Phase 6 §6c inline TDD is the one exception). Run state lives in `/tmp/<slug>/timeline.txt`, so a compaction loses nothing — provided the file holds what a resume needs. **Resume card and compaction points.** At the end of Phase 5 (end of Phase 4 in quick mode, which skips 5) and again when the PR is opened, append a resume card to `timeline.txt`: worktree, slug, lane, mode, model set, `approved=`, the standing-decisions file, the ledger path, and the spec, plan and design-brief paths. Then say in the status message that context is large and suggest `/compact`, and carry on: the controller cannot run the command itself and never stops the pipeline to wait for it. Measured runs that skipped this hit the context ceiling (~365k) and compacted automatically mid-phase, after paying 200–300k of cache reads on every message for hours.
 
+**Usage-limit or API stop, in any phase:** append `PAUSE reason=usage-limit|api-error at=<iso>` to `timeline.txt` when stopping and `RESUME at=<iso>` when resuming, then run the resume check in `reference/phase-10-shepherd.md` § Pauses and resume before any dispatch.
+
 ## Multi-PR runs — one run, an ordered PR set
 
 A run opens as many PRs as the change needs: one per repository it touches, or more when the size budget forces a split. Most runs have one, and everything below then reduces to the single-PR flow.
