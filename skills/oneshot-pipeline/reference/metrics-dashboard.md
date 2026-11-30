@@ -118,3 +118,7 @@ unavailable in the session; the tables are still rebuilt locally.
   the medians they join.
 - Before 2026-11-26, a multi-PR run's per-PR summaries were not read: its other PRs showed as separate
   `csv-…` rows, and the run count was about 80 higher.
+
+## Review-wave retro
+
+For a two-week window, report the share of PRs with at least four fixer dispatches among PRs with a known wave count. For recurrence, sum `fix_pushes_with_repeat` and divide by the sum of `fix_pushes_reviewed` across PRs with both counts known. Report the denominator and how many PRs supplied it. Zero denominator means unavailable. Read new observations from `runs.json` → `wave_metrics_by_pr`; use the existing PR CSV wave counts for historical comparisons and flag differences in how waves were counted. A missing recurrence measure stays unknown.

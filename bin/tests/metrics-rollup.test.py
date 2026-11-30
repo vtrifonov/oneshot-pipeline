@@ -145,6 +145,21 @@ class RollupTest(unittest.TestCase):
     def table(self, name):
         return json.loads((self.runs / "_rollup" / f"{name}.json").read_text())
 
+    def test_wave_metrics_keep_sibling_prs_and_unknown_history(self):
+        folder = self.runs / "wave-recurrence"
+        folder.mkdir()
+        for index, repeat in enumerate((0, 1), start=1):
+            summary = {"run_id": "wave-recurrence", "pr_index": index, "pr": 42,
+                       "repository": f"acme/repo-{index}",
+                       "wave_metrics": {"fix_pushes_reviewed": 1, "fix_pushes_with_repeat": repeat}}
+            (folder / f"run-summary-pr{index}.json").write_text(json.dumps(summary))
+        self.rollup()
+        runs = {row["run_id"]: row for row in self.table("runs")}
+        metrics = runs["wave-recurrence"]["wave_metrics_by_pr"]
+        self.assertEqual([(item["repository"], item["metrics"]["fix_pushes_with_repeat"])
+                          for item in metrics], [("acme/repo-1", 0), ("acme/repo-2", 1)])
+        self.assertNotIn("wave_metrics_by_pr", runs["ab-1001-widgets"])
+
     def test_tables_join_every_source(self):
         out = self.rollup()
         self.assertIn("copied 2 external files", out)

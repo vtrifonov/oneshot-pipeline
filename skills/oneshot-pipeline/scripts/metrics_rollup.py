@@ -268,6 +268,14 @@ def merged_summary(files):
         for note in part.get("metrics_quality_notes") or []:
             if note not in notes:
                 notes.append(note)
+    wave_metrics = {}
+    for part in parts:
+        if isinstance(part.get("wave_metrics"), dict) and part.get("repository") and part.get("pr"):
+            key = (part["repository"], str(part["pr"]))
+            wave_metrics[key] = {"repository": key[0], "pr": key[1], "metrics": part["wave_metrics"]}
+    if wave_metrics:
+        merged["wave_metrics_by_pr"] = list(wave_metrics.values())
+
     merged["metrics_quality_notes"] = notes
     return merged, prs
 
@@ -564,6 +572,9 @@ def build_run(run_dir, files, step_csv):
         "papercuts": {},
         "csv": None,
     }
+    if "wave_metrics_by_pr" in summary:
+        row["wave_metrics_by_pr"] = summary["wave_metrics_by_pr"]
+
     return row, rows, reviews
 
 
