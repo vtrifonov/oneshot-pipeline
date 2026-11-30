@@ -2,9 +2,10 @@
 
 **Take a feature or fix from idea to a green, merge-ready pull request in one Claude Code run.**
 
-You approve the design once. After that, the pipeline writes the spec and plan, implements with TDD,
-gets independent reviews, opens the PR, and fixes review feedback wave by wave. It stops when CI is
-green and no review threads are left open. It never merges for you.
+Start with a design you approve or a complete request that serves as the brief. The pipeline
+writes the spec and plan, implements with TDD, gets independent reviews, opens each PR, and
+handles review feedback. You merge when required checks and reviews pass on the current head,
+all threads are resolved, and required audits finish.
 
 > **Requires [Superpowers](https://github.com/obra/superpowers).** See [Prerequisites](#1-prerequisites).
 
@@ -14,11 +15,9 @@ green and no review threads are left open. It never merges for you.
 
 ## Why use it
 
-- **One check-in, or none.** It asks you about the design once, at the brainstorm step. Expert
-  subagents answer the other questions, so the run doesn't wait on you. When the ticket already
-  states the behaviour, the done-when list and the out-of-scope list, you can skip the brainstorm:
-  the ticket becomes the design brief and the run has no check-in at all. The only other asks are
-  run options you didn't name (asked together at setup) and a PR that would exceed the size budget.
+- **Choose the design checkpoint.** Name run options up front or answer them together at setup.
+  With a complete brief, skip the brainstorm. The owner still decides scope additions, size
+  exceptions, and what to do if actionable findings remain after four fixer dispatches.
 - **Review effort follows risk.** Lane triage reads the diff. Auth, persistence, concurrency,
   infra and public-contract changes get the full review panel. Small changes get the lite lane.
 - **Every finding needs a failure scenario.** A finding without a concrete scenario is MINOR,
@@ -27,10 +26,10 @@ green and no review threads are left open. It never merges for you.
   subagents. The agent that wrote something never reviews it.
 - **It costs fewer turns.** CLI helpers replace long polling and discovery loops: wait for CI,
   wait for the review, list threads, resolve them, rerun flaky jobs.
-- **PRs stay reviewable.** Pre-approval covers the PR set you agree at the brainstorm: usually one
-  PR, or one per repository, or a split when the change is large. Each PR stays within 4,000 changed
-  lines, 75 files and 200 KB of diff. A dependent PR waits until its predecessor is merged,
-  published or deployed.
+- **PRs stay reviewable.** Each agreed PR has a budget of 2,700 changed lines (additions plus
+  deletions), 75 files and 200 KB of diff. Docs-only PRs are exempt from the line cap.
+  A PR waiting on a merge or deployment can open as a draft. A PR that needs a package version
+  waits for publication before its first push.
 - **Every step is measured.** Time and tokens per phase, agent and task are read from the Claude
   Code transcripts, not estimated, and roll up across runs for retros.
 - **It works in any repository.** A repository adapter reads the base branch, CI gates and review
@@ -40,51 +39,45 @@ green and no review threads are left open. It never merges for you.
 
 ```mermaid
 flowchart TD
-    setup["<b>0 · Setup</b><br/>worktree · unnamed run options asked"] -- brainstorm --> brainstorm{{"<b>✨ 1 · Brainstorm</b><br/>👤 you approve the design"}}
-    setup -- "skip: request is the spec" --> brief[["<b>1 · Request as brief</b><br/>ticket, doc or message · no check-in"]]
+    setup["0 · Set up worktree and choose run options"]
+    setup -->|Brainstorm| design["1 · Approve design and PR set"]
+    setup -->|Skip brainstorm| brief["1 · Use complete request as brief"]
+    design --> spec["2–4 · Write and review spec, then plan"]
+    brief --> spec
+    spec -->|Standard, full lane| panel["5 · Review plan"]
+    spec -->|Quick or lite lane| implement
+    panel --> implement["6 · Implement with TDD"]
+    implement --> review["7 · Independent code review"]
+    review --> gates["8 · Run checks, confirm lane and size,<br/>run configured pre-PR reviews"]
+    gates --> open["9 · Open PR when push gates pass"]
+    open --> check{"10 · Check current head"}
+    check -->|Fix needed, within budget| fix["Fix actionable findings<br/>Test neighboring cases on repeats"]
+    fix --> push["Verify and push once<br/>Batch pending stack changes after review"]
+    push --> check
+    check -->|Four waves used, more work| owner["Owner decides next step"]
+    owner -->|Decision recorded| check
+    check -->|Green, approved, threads and audits clear| done(["11 · Record metrics · ready for you to merge"])
 
-    brainstorm -- standard --> sspec["<b>2–3 · Spec + panel</b><br/>reviewers sized by risk"]
-    brief --> sspec
-    sspec --> splan["<b>✨ 4 · Plan</b><br/>task list · TDD matrix"]
-    splan --> spanel["<b>5 · Plan panel</b><br/>full lane only"]
-    spanel --> ssdd["<b>6 · Implement</b><br/>subagent-driven TDD"]
-
-    brainstorm -- quick --> qspec["<b>2–3 · Spec + panel</b><br/>≤ 2 reviewers"]
-    brief --> qspec
-    qspec --> qplan["<b>✨ 4 · Plan</b><br/>no plan panel"]
-    qplan --> qinline["<b>6 · Implement</b><br/>inline TDD"]
-
-    ssdd --> review["<b>7 · Code review</b><br/>fresh opus subagent · scopes per lane"]
-    qinline --> review
-    review --> gates["<b>8–9 · Gates + PR</b><br/>full suite · size budget · never open red"]
-    gates --> shepherd["<b>10 · Shepherd</b><br/>🔁 fix waves until clean"]
-    shepherd --> done(["<b>✅ 11 · Done</b><br/>green, merge-ready PR · metrics logged"])
-
-    classDef you fill:#0969da,stroke:#0550ae,color:#fff
-    classDef quick fill:#8250df,stroke:#6639ba,color:#fff
+    classDef decision fill:#0969da,stroke:#0550ae,color:#fff
     classDef finish fill:#1a7f37,stroke:#116329,color:#fff
-    class brainstorm you
-    class qspec,qplan,qinline quick
+    class design,owner decision
     class done finish
-    style brainstorm stroke:#d4a72c,stroke-width:4px
-    style splan stroke:#d4a72c,stroke-width:4px
-    style qplan stroke:#d4a72c,stroke-width:4px
 ```
 
-<sub>🟦 your design check-in (skipped when the request is already the spec) · 🟪 quick mode · 🟩 done · ✨ gold border = runs on <code>fable</code>, or on <code>opus</code> in no-fable mode</sub>
+Quick mode starts Phase 6 with inline TDD and switches to subagents if the diff grows.
+Standard mode normally uses subagents; a small lite-lane change can use inline TDD.
+Phases 6–11 run per PR, so one PR can be in review while another is being built.
 
 | Phase | What happens |
 |---|---|
 | 0 Setup | Reads the base branch, CI gates and risks for the repo, creates a fresh worktree and branch, and asks once for any run option you didn't name |
 | 1 Brainstorm | A design agent drafts questions and options. You approve the design and the PR set. The lane (full or lite) and each PR's size are estimated. With `brainstorm: skip`, the controller builds the design brief from the request instead (a ticket, a doc or your message), records the approval as `request`, and the spec agent lists every decision it makes beyond it |
 | 2–5 Spec & Plan | Spec and plan are written, then checked by independent reviewer panels. Accepted findings go back to the agent that wrote the document. On the lite lane, spec and plan share one document and one reviewer |
-| 6 Implement | Subagent-driven development, RED test first, with scoped verification after each step |
+| 6 Implement | Inline or subagent-driven TDD, RED test first, with scoped verification after each step |
 | 7–8 Review & gates | Fresh code reviewers, the full local suite, a lane and size-budget check against the real diff, and last, the review skills the adapter names to run the repo's gating AI review bot locally before the push |
 | 9 PR | Rebased once before the first push. It never opens with red checks |
-| 10 Shepherd | A fresh `pr-shepherd` agent works through each review wave: verify the claim, fix the class of bug, reply, resolve |
-| 11 Done | CI green, zero unresolved threads, review approved. Step metrics and a run row are written for retros |
-
-Phases 6–11 repeat for each PR in the set, each in its own worktree.
+| 10 Shepherd | A fresh fixer verifies actionable findings. From wave two, a repeat finding calls for the underlying rule and tests for neighboring cases. On stacked PRs, local fixes and predecessor changes go into one verified push after the current review finishes. If work remains after four fixer dispatches, the owner can settle the behavior, extend the budget, or split the work |
+| 11 Done | CI green, zero unresolved threads, review approved. Required audits complete. Phase 11 records per-PR summaries and metrics for the run |
 
 The full contract lives in [`skills/oneshot-pipeline/SKILL.md`](skills/oneshot-pipeline/SKILL.md),
 with one reference file per phase in [`reference/`](skills/oneshot-pipeline/reference/).
@@ -94,15 +87,14 @@ with one reference file per phase in [`reference/`](skills/oneshot-pipeline/refe
 | Option | Values | Effect |
 |---|---|---|
 | Mode | `standard` / `quick` | Quick caps the spec panel at two reviewers, skips the plan panel, and implements inline with TDD. Code review still runs in a fresh subagent |
-| Model set | `fable` / `no-fable` | No-fable runs the design and plan roles on `opus`, and keeps an escalated wave fixer there too (the fixer is `opus` by default and moves to `fable` only for a reopened thread). Every other role keeps its model, and each role's reasoning effort is pinned, not inherited from the session |
-| Brainstorm | `full` / `skip` | Skip drops the design agent and the only blocking check-in. Recommended when the request, whatever its source (a ticket, a linked doc or the message itself), states the behaviour concretely, has a done-when and an out-of-scope list, and leaves no open choice. Lane, reviewer panels and code review are unchanged: a complete request about a trust boundary is still full lane |
+| Model set | `fable` / `no-fable` | No-fable runs the design and plan roles on `opus`, and keeps an escalated wave fixer there too (the fixer is `opus` by default and moves to `fable` for a thread reopened after a fix or a disputed finding the reviewer upholds). Every other role keeps its model, and each role's reasoning effort is pinned, not inherited from the session |
+| Brainstorm | `full` / `skip` | Skip drops the design agent and the design checkpoint. Recommended when the request, whatever its source (a ticket, a linked doc or the message itself), states the behaviour concretely, has a done-when and an out-of-scope list, and leaves no open choice. Lane, reviewer panels and code review are unchanged: a complete request about a trust boundary is still full lane |
 | Frontend design | `on` / `off` | Offered only when the request touches UI and [frontend-design](https://github.com/anthropics/claude-plugins-official/tree/main/plugins/frontend-design) is installed. The design agent adds a UI design section (wireframes, states, copy, accessibility floor) that follows the repo's design system and carries through spec, plan and code review |
 
 Name the options when you start a run ("quick one shot", "one shot without fable", "no brainstorm",
 "with frontend design"). If you don't, the pipeline asks once and recommends a choice: risk sets the
 mode, your remaining weekly usage sets the model set (`scripts/usage-budget.py`), the completeness
-of the request sets the brainstorm, and the size of the UI change sets frontend design. Name all of
-them and a complete request runs end to end with no question at all.
+of the request sets the brainstorm, and the size of the UI change sets frontend design. Name all options to skip the setup questions.
 
 The frontend-design question also offers **Always for this repo** and **Never for this repo**. Those
 answers are remembered per repository on your machine, so you aren't asked again there. To reset,
@@ -114,7 +106,7 @@ tell the pipeline to forget the frontend-design setting for the repo.
 |---|---|
 | `skills/oneshot-pipeline/` | The pipeline skill, its phase references, and support scripts |
 | `skills/split-large-pr/` | Splits an oversized PR into smaller stacked PRs that can each be tested on their own |
-| `agents/pr-shepherd.md` | Fixes one prepared review wave, pushes once, then stops |
+| `agents/pr-shepherd.md` | Handles one prepared wave and reports back. A stacked PR can hold its push until review finishes |
 | `bin/` | CLI helpers (below), shared library, and tests |
 | `link.sh` | Symlinks everything into your Claude Code config |
 
@@ -145,9 +137,10 @@ tell the pipeline to forget the frontend-design setting for the repo.
 the transcripts into per-phase, per-agent and per-task rows (wall time, active time, tokens by
 model, effort, thinking, latency). `run-metrics.py rollup` joins every run into cross-run tables, and
 `run-metrics.py show` (`--lenses`, `--phases`, `--failures`, `--retro`, `--effort`) reads them. At
-Done, every accepted spec and plan finding is tagged with whether a later gate (`tsc`, tests, the
+Done, each accepted BLOCKER or MAJOR spec and plan finding is tagged with whether a later gate (`tsc`, tests, the
 review bot) would have caught it anyway, so retros score a reviewer panel by its escape-class
-findings, not by how many findings it reported. See
+findings. Per-PR wave metrics also distinguish code-fix pushes, repeat findings, stack syncs,
+CI repairs, docs updates and reply-only audits. Historical recurrence data can be missing. See
 [`reference/metrics-dashboard.md`](skills/oneshot-pipeline/reference/metrics-dashboard.md).
 
 ## Quick start
@@ -166,7 +159,7 @@ findings, not by how many findings it reported. See
 >
 > If you have your own equivalent skills, you can map them in the repository adapter instead.
 
-- [Claude Code](https://claude.com/claude-code), `git`, `bash`
+- [Claude Code](https://claude.com/claude-code), `git`, `bash`, Python 3
 - [Superpowers](https://github.com/obra/superpowers) (see above)
 - [GitHub CLI](https://cli.github.com/) and `jq`, authenticated with `gh auth login` (check with `gh auth status`)
 - The target project's dev dependencies and test tools
