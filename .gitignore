@@ -28,3 +28,6 @@ review-ledger.jsonl
 
 # This repository is public. What stays out is credentials, customer data,
 # employer-specific adapter values, per-machine run data and backups — the rules above.
+
+# Per-machine private-name list for the public-names guard
+bin/tests/private-names.local

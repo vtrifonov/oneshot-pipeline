@@ -289,6 +289,7 @@ python3 bin/tests/public-portability.test.py
 python3 bin/tests/repo-prefs.test.py
 python3 bin/tests/writer-guard.test.py
 bash bin/tests/text-guards.test.sh
+bash bin/tests/public-names.test.sh
 bash bin/tests/run.sh
 ```
 
