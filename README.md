@@ -45,9 +45,11 @@ flowchart TD
     design --> spec["2–4 · Write and review spec, then plan"]
     brief --> spec
     spec -->|Standard, full lane| panel["5 · Review plan"]
-    spec -->|Quick or lite lane| implement
-    panel --> implement["6 · Implement with TDD"]
-    implement --> review["7 · Independent code review"]
+    spec -->|Quick| quick["6 · Quick: inline TDD<br/>Controller implements each task"]
+    spec -->|Standard, lite lane| standard
+    panel --> standard["6 · Standard: subagent-driven TDD<br/>Small lite-lane changes may run inline"]
+    quick --> review["7 · Independent code review"]
+    standard --> review
     review --> gates["8 · Run checks, confirm lane and size,<br/>run configured pre-PR reviews"]
     gates --> open["9 · Open PR when push gates pass"]
     open --> check{"10 · Check current head"}
@@ -61,6 +63,8 @@ flowchart TD
     classDef decision fill:#0969da,stroke:#0550ae,color:#fff
     classDef finish fill:#1a7f37,stroke:#116329,color:#fff
     class design,owner decision
+    classDef inlineTdd fill:#8250df,stroke:#6639ba,color:#fff
+    class quick inlineTdd
     class done finish
 ```
 
