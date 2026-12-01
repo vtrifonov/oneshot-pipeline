@@ -19,7 +19,7 @@ if (!a.pr || !a.worktree) throw new Error('args.pr and args.worktree are require
 const PR = String(a.pr)
 const WT = a.worktree
 const SLUG = a.slug || `pr-${PR}`
-const MAX_WAVES = a.maxWaves || 6
+const MAX_WAVES = a.maxWaves ?? 4
 const REPORT_DIR = a.reportDir || `/tmp/${SLUG}`
 const FIX_MODEL = a.fixModel || 'opus'
 const FIX_EFFORT = a.fixEffort ? { effort: a.fixEffort } : {}
@@ -160,6 +160,8 @@ ${CMD_RULES}`
 function fixPrompt(w, wait, cls, actionable, minors, parkedIds) {
   return `Fix wave ${w} of PR #${PR}. Worktree: ${WT}. Branch head at wave start: ${wait.head}.
 Wave file (read it first, fully): ${cls.waveFile}
+Earlier reports from this PR in this loop: ${JSON.stringify(waves.map(wave => wave.reportFile).filter(Boolean))}. For a FIX that revisits a previously fixed behavior, give the earlier finding and SHA, state the rule, check neighboring reachable cases and test distinct outcomes. Record the round triggers, any repeated behavior, and whether the pushed SHA contains a product-code fix in your report.
+
 Standing decisions (pre-authorized, apply directly): ${STANDING}
 Already parked / reopened in earlier waves (first-comment ids) — not yours to touch, do not close, do not fix, do not reply: ${JSON.stringify(parkedIds)}
 Every id you report (fixed, repliedClosed, parked.id, reopenedAfterAudit) is the thread's FIRST-COMMENT id (the "comment <id>" number in the wave file header), one per thread, never the thread node id.
