@@ -55,11 +55,15 @@ git -C "$T/main" init -q
 WT="$T/main" # used by the eval'd skill commands
 export WT
 claim_cmd=$(grep -oE 'mkdir "\$\(git -C [^)]*\)/shepherd-fixer\.running"' "$SKILL" | head -1)
-remove_cmd=$(grep -oE 'rm -r "\$\(git -C [^)]*\)/shepherd-fixer\.running"' "$SKILL" | head -1)
 claim_cmd=${claim_cmd//<wt>/\$WT}
-remove_cmd=${remove_cmd//<wt>/\$WT}
+# Removal goes through the helper (no rm -r, so the ask rule never prompts); run the repo's copy.
+remove_cmd=
+if has '~/.claude/bin/shepherd-marker release "<wt>"'; then remove_cmd='"$ROOT/bin/shepherd-marker" release "$WT"'; fi
+if grep -qE 'rm -r[^`]*shepherd-fixer\.running' "$SKILL"; then fail "marker removal never uses rm -r"; else ok "marker removal never uses rm -r"; fi
 if [ -n "$claim_cmd" ]; then
   ( cd "$T/elsewhere" || exit 1; eval "$claim_cmd" ) 2>/dev/null
+  date -u +%FT%TZ > "$T/main/.git/shepherd-fixer.running/started-at" 2>/dev/null
+  echo agent-1 > "$T/main/.git/shepherd-fixer.running/owner" 2>/dev/null
   if [ -d "$T/main/.git/shepherd-fixer.running" ]; then ok "claim from a cwd outside the worktree lands in the worktree's git dir"; else fail "claim from a cwd outside the worktree lands in the worktree's git dir"; fi
 else
   fail "claim from a cwd outside the worktree lands in the worktree's git dir (command not found in skill)"
@@ -70,6 +74,12 @@ if [ -n "$remove_cmd" ]; then
 else
   fail "removal from a cwd outside the worktree removes the worktree's marker (command not found in skill)"
 fi
+# The helper never deletes files it does not know about.
+mkdir -p "$T/main/.git/shepherd-fixer.running"
+echo keep > "$T/main/.git/shepherd-fixer.running/stray"
+if "$ROOT/bin/shepherd-marker" release "$T/main" 2>/dev/null; then fail "helper refuses a marker with unexpected files"; else ok "helper refuses a marker with unexpected files"; fi
+if [ -f "$T/main/.git/shepherd-fixer.running/stray" ]; then ok "helper leaves unexpected files in place"; else fail "helper leaves unexpected files in place"; fi
+if "$ROOT/bin/shepherd-marker" release "$T/elsewhere" 2>/dev/null; then fail "helper rejects a non-git path"; else ok "helper rejects a non-git path"; fi
 
 # Quoted placeholders in shell lines, and a strict <owner>/<repo> check.
 if grep -nE 'git -C <wt>|origin <headRefName>|origin/<headRefName>' "$SKILL" | grep -vE '"<wt>"|"<headRefName>"|"origin/<headRefName>"'; then

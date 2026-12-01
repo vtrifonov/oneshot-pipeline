@@ -46,7 +46,7 @@ The marker holds two separate files: `started-at`, written once here and read by
 
 On success write the start time (`date -u +%FT%TZ`) to `started-at` inside the marker directory.
 
-From here, every exit after the claim removes the marker. Removing it is `rm -r "$(git -C "<wt>" rev-parse --absolute-git-dir)/shepherd-fixer.running"`. Each step below that says stop says remove the marker on the same line.
+From here, every exit after the claim removes the marker. Removing it is `~/.claude/bin/shepherd-marker release "<wt>"`, never `rm -r`: the helper deletes `started-at` and `owner`, then `rmdir`s the marker, so it needs no recursive delete and the `Bash(rm -r *)` ask rule never prompts. Each step below that says stop says remove the marker on the same line.
 
 ### 5. Sync the worktree
 

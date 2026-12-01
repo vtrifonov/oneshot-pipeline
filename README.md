@@ -132,6 +132,7 @@ tell the pipeline to forget the frontend-design setting for the repo.
 | `pr-threads` | Lists every unresolved thread with the code excerpt and related tests, in one call; `--authors` keeps only listed bot authors |
 | `pr-thread-close` | Replies, resolves, and confirms a thread is closed, in one call |
 | `rerun-failed` | Reruns flaky jobs and waits until GitHub stops showing the stale failure |
+| `shepherd-marker` | `release <worktree>` removes the `shepherd-wave` claim marker without `rm -r`, so the `Bash(rm -r *)` ask rule never prompts. Allowlist `Bash(~/.claude/bin/shepherd-marker *)` |
 | `verify-diff` | Scoped tsc, lint (oxlint or eslint, from the repo config) and tests for only the files that changed |
 | `wt-create` | Creates a worktree in the sibling `<repo>-worktrees/` directory and runs the repo-owned setup |
 | `stall-watch` | One watchdog per subagent dispatch, keyed on an unanswered tool call in its transcript |
