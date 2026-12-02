@@ -475,21 +475,33 @@ def cmd_report(args):
     controller_events = []
     controller_edits = []
     agents = []
+    late_agents = []
     reviews = []
+    now = dt.datetime.now(dt.timezone.utc)
     for session in sessions:
         messages, events = read_transcript(session, start, end, skip_sidechain=True, edits=controller_edits)
         controller_msgs.extend(messages)
         controller_events.extend(events)
         for agent_path in sorted((session.parent / session.stem / "subagents").glob("agent-*.jsonl")):
             agent_msgs, _ = read_transcript(agent_path, start, end, skip_sidechain=False)
-            if not agent_msgs:
+            late_msgs = read_transcript(agent_path, end, now, skip_sidechain=False)[0] if done else []
+            started_late = not agent_msgs and any(m["ts"] > end for m in late_msgs)
+            if not agent_msgs and not started_late:
                 continue
             meta_path = agent_path.with_name(agent_path.stem + ".meta.json")
             try:
                 meta = json.loads(meta_path.read_text())
             except (OSError, ValueError):
                 meta = {}
+            if started_late:
+                late_agents.append(meta.get("description") or meta.get("name") or agent_path.stem)
+                continue
             agents.append((agent_path.stem, meta, agent_msgs))
+    if late_agents:
+        notes.append(f"{len(late_agents)} agent{'s' if len(late_agents) > 1 else ''} ran after the done mark "
+                     f"at {iso(end)} and {'are' if len(late_agents) > 1 else 'is'} not counted: "
+                     + ", ".join(late_agents)
+                     + f"; if they belong to this run, run `mark {args.slug} done` again and rerun report")
     controller_msgs.sort(key=lambda m: m["ts"])
     controller_events.sort(key=lambda e: e[0])
 
