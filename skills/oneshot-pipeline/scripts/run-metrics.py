@@ -11,7 +11,7 @@ Six subcommands (rollup and show live in metrics_rollup.py):
                                goes through 6-8, and each (phase, PR) gets its own row
   mark <slug> start <step>     an inline controller step starts (e.g. p6-task-3, p8-gates)
   mark <slug> end <step>       that step ends
-  mark <slug> done             the run is over; report counts nothing after this
+  mark <slug> done             legacy reporting cutoff; does not finalize a run
   mark <slug> merged --pr K    PR K merged: its phase track ends here, so later controller
                                time goes to the latest PR track still open (or to "?" when
                                none is), not to PR K. A later phase mark for PR K reopens it
@@ -101,10 +101,13 @@ import argparse
 import collections
 import csv
 import datetime as dt
+import fcntl
+import io
 import json
 import os
 import pathlib
 import sys
+import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import metrics_rollup  # noqa: E402
@@ -722,7 +725,7 @@ def cmd_report(args):
     marks = read_marks(args.slug)
     start = marks[0][0]
     done = [m[0] for m in marks if m[1] == "done"]
-    end = done[-1] if done else dt.datetime.now(dt.timezone.utc)
+    end = getattr(args, "cutoff", None) or (done[-1] if done else dt.datetime.now(dt.timezone.utc))
     phase_marks = [(ts, (label, pr_of(extra))) for ts, kind, label, extra in marks if kind == "phase"]
     merged = [(ts, pr_of(extra)) for ts, kind, _, extra in marks if kind == "merged" and pr_of(extra)]
     pr_marked = any(key[1] for _, key in phase_marks)
@@ -941,15 +944,18 @@ def cmd_report(args):
 
     if not args.no_csv:
         csv_path = pathlib.Path(args.csv) if args.csv else SKILL_DIR / "step-metrics.csv"
-        kept = []
-        if csv_path.exists():
-            with csv_path.open(newline="") as fh:
-                kept = [r for r in csv.DictReader(fh) if r.get("run_id") != base["run_id"]]
-        with csv_path.open("w", newline="") as fh:
-            writer = csv.DictWriter(fh, fieldnames=CSV_FIELDS)
+        with csv_path.with_name(f".{csv_path.name}.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            kept = []
+            if csv_path.exists():
+                with csv_path.open(newline="") as fh:
+                    kept = [r for r in csv.DictReader(fh) if r.get("run_id") != base["run_id"]]
+            output = io.StringIO(newline="")
+            writer = csv.DictWriter(output, fieldnames=CSV_FIELDS)
             writer.writeheader()
             writer.writerows(kept)
             writer.writerows(rows)
+            atomic_write_text(csv_path, output.getvalue())
 
     print(f"{'phase':<6}{'kind':<11}{'wall':>7}{'active':>7}{'wait':>6}{'idle':>6}{'tokens':>11}{'out':>9}"
           f"{'think':>7}{'lat':>7}  step")
@@ -962,6 +968,112 @@ def cmd_report(args):
     for note in notes:
         print(f"note: {note}")
     return 0
+
+
+def atomic_write_text(path, content):
+    stream = tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False)
+    temporary = pathlib.Path(stream.name)
+    try:
+        with stream:
+            stream.write(content)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def cmd_finalize(args):
+    directory = pathlib.Path(args.artifacts).expanduser().resolve()
+    scratch = run_dir(args.slug)
+    receipt = directory / "finalization.json"
+    expected = sorted(set(args.pr))
+    if len(expected) != len(args.pr):
+        sys.exit("finalize: specify each expected PR once")
+    identity = {"schema_version": 1, "run_id": args.run_id, "prs": expected,
+                "mode": args.mode, "lane": args.lane}
+    try:
+        # The durable lock also protects retries after the original worktree is gone.
+        with (directory / ".finalization.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            return finalize_locked(args, directory, scratch, receipt, identity)
+    except (OSError, ValueError, KeyError) as error:
+        sys.exit(f"finalize: {error}")
+
+
+def finalize_locked(args, directory, scratch, receipt, identity):
+    expected = identity["prs"]
+    summaries = collections.defaultdict(list)
+    for path in directory.glob("run-summary*.json"):
+        summary = json.loads(path.read_text())
+        if summary.get("run_id") == args.run_id:
+            summaries[summary.get("pr")].append((path, summary))
+    with (SKILL_DIR / "metrics.csv").open(newline="") as stream:
+        counts = collections.Counter(row["pr"] for row in csv.DictReader(stream))
+    for pr in expected:
+        if len(summaries[pr]) != 1 or summaries[pr][0][1].get("status") not in {"ready", "merged"}:
+            sys.exit(f"finalize: {pr} needs exactly one ready or merged summary for this run")
+        if counts[pr] != 1:
+            sys.exit(f"finalize: {pr} needs exactly one metrics.csv row")
+    for name in ("review-runs.jsonl", "review-ledger.jsonl"):
+        if not (directory / name).is_file():
+            sys.exit(f"finalize: missing {directory / name}")
+
+    record = json.loads(receipt.read_text()) if receipt.exists() else None
+    if record is not None and (any(record.get(key) != value for key, value in identity.items())
+                               or record.get("status") not in {"pending", "complete"}):
+        sys.exit(f"finalize: {receipt} belongs to a different run or has an invalid status")
+    report_path = directory / "step-metrics.json"
+    if record is not None and record["status"] == "complete" and report_path.is_file():
+        report = json.loads(report_path.read_text())
+        totals = finalization_totals(report, args.run_id, record["cutoff"])
+        if totals is not None and all(summaries[pr][0][1].get("step_metrics_totals") == totals
+                                      for pr in expected) and (directory / "marks.tsv").is_file():
+            print(f"Phase 11 complete: {receipt}")
+            return 0
+
+    cutoff = record["cutoff"] if record is not None else now_iso()
+    record = dict(identity, cutoff=cutoff, status="pending")
+    atomic_write_text(receipt, json.dumps(record, indent=2) + "\n")
+    args.cutoff = parse_ts(cutoff)
+    args.csv = None
+    args.no_csv = False
+    args.run_key = []
+    status = cmd_report(args)
+    if status != 0:
+        return status
+    report_text = (scratch / "step-metrics.json").read_text()
+    totals = finalization_totals(json.loads(report_text), args.run_id, cutoff)
+    if totals is None:
+        sys.exit("finalize: report did not produce totals for this run and cutoff")
+    atomic_write_text(report_path, report_text)
+    for pr in expected:
+        path, summary = summaries[pr][0]
+        summary["step_metrics_totals"] = totals
+        atomic_write_text(path, json.dumps(summary, indent=2) + "\n")
+
+    marks_path = scratch / "marks.tsv"
+    marks_text = marks_path.read_text()
+    mark = f"{cutoff}\tdone\t"
+    if not any(line.rstrip("\t") == mark.rstrip("\t") for line in marks_text.splitlines()):
+        with marks_path.open("a") as stream:
+            stream.write(mark + "\n")
+        marks_text = marks_path.read_text()
+    atomic_write_text(directory / "marks.tsv", marks_text)
+    if (scratch / "timeline.txt").is_file():
+        atomic_write_text(directory / "timeline.txt", (scratch / "timeline.txt").read_text())
+    atomic_write_text(receipt, json.dumps(dict(record, status="complete"), indent=2) + "\n")
+    print(f"Phase 11 complete: {receipt}")
+    return 0
+
+
+def finalization_totals(report, run_id, cutoff):
+    if (report.get("run_id") != run_id or not report.get("sessions")
+            or report["window"][-1] != iso(parse_ts(cutoff))):
+        return None
+    totals = [row for row in report["rows"] if row["kind"] == "total"]
+    if len(totals) != 1 or not totals[0].get("messages"):
+        return None
+    return {key: totals[0][key] for key in ("wall_s", "human_wait_s", "idle_s", "output", "total_tokens")} | {
+        "agents": report["agents"]}
 
 
 def fmt_s(value):
@@ -996,6 +1108,12 @@ def main():
     report.add_argument("--artifacts")
     report.add_argument("--run-key", action="append", default=[],
                         help="keep only agents whose description names one of these (repeatable)")
+    finalize = sub.add_parser("finalize", help="verify Phase 11 artifacts and record completion")
+    finalize.add_argument("slug")
+    for name in ("run-id", "mode", "lane", "artifacts"):
+        finalize.add_argument(f"--{name}", required=True)
+    finalize.add_argument("--pr", action="append", required=True, help="expected org/repo#number (repeatable)")
+    finalize.set_defaults(func=cmd_finalize)
     ledger_append = sub.add_parser("ledger-append")
     ledger_append.add_argument("ledger")
     ledger_append.add_argument("records", nargs="*", help="one JSON object per argument")

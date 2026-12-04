@@ -1,5 +1,7 @@
 ### 10. Shepherd + babysit
 
+When the final PR reaches verified readiness, enter Phase 11 and dispatch bookkeeping in the same turn. Report readiness separately while finalization runs. Apply this transition to both trigger modes and both loops.
+
 The controller owns the loop. A fresh pr-shepherd handles one prepared wave and stops; it never polls CI or waits for more findings. Use native APIs unless the adapter confirms the optional helper protocol.
 
 **Enter Phase 10 small.** The controller carries the whole run into Phase 10, and every wait, triage and verify turn re-reads it: over 20 single-PR runs to 2026-11-26 the controller entered at a median 245k context and took a median 70 turns there (~17M tokens a run; the same turns at 80k are ~6M). So at each PR's Phase 10 entry: write the resume card (SKILL.md § Controller discipline), start the first `review-wait` and `thread-watch` in the background (10a step 1), then send a PushNotification `PR #<n> open, waiting on review: run /compact now` and end the turn. Nothing is in flight that the card does not hold, which makes this the cheapest compaction point in the run. Never wait for the compaction: the watcher's exit re-invokes the controller either way.
