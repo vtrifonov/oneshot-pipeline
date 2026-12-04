@@ -19,7 +19,7 @@ class BundleTest(unittest.TestCase):
             subprocess.run(command, env=env, check=True, capture_output=True)
             for relative in ("skills/oneshot-pipeline/SKILL.md", "agents/pr-shepherd.md",
                              "bin/review-wait", "bin/lib/resolve-pr-repo.sh",
-                             "hooks/block-full-suite.sh"):
+                             "hooks/block-full-suite.sh", "skills/shepherd-wave/SKILL.md"):
                 self.assertTrue((config / relative).is_file(), relative)
             self.assertEqual([p.name for p in (config / "agents").iterdir()], ["pr-shepherd.md"])
             self.assertFalse((config / "skills/removed-skill").exists())
@@ -34,6 +34,7 @@ class BundleTest(unittest.TestCase):
             with tarfile.open(archive) as bundle:
                 bundle.extractall(root / "extracted", filter="data")
             skill = root / "extracted/oneshot-pipeline"
+            self.assertTrue((skill / "support/skills/shepherd-wave/SKILL.md").is_file())
             config = root / "config"
             command = ["python3", str(skill / "scripts/install-support.py"),
                        "--config-dir", str(config)]
@@ -43,6 +44,9 @@ class BundleTest(unittest.TestCase):
             self.assertTrue((config / "bin/lib/resolve-pr-repo.sh").is_file())
             self.assertTrue((config / "hooks/block-full-suite.sh").is_file())
             self.assertTrue((config / "skills/oneshot-pipeline/reference/phase-10-shepherd.md").is_file())
+            self.assertTrue((config / "skills/shepherd-wave/SKILL.md").is_file())
+            self.assertEqual((config / "skills/shepherd-wave").resolve(),
+                             (skill / "support/skills/shepherd-wave").resolve())
             self.assertFalse((config / "settings.json").exists())
             # Actually invoke an installed helper that sources its shared lib.
             subprocess.run([str(config / "bin/pr-threads"), "--help"], check=True)

@@ -1,5 +1,5 @@
 #!/bin/bash
-# pr-threads <pr> [--repo owner/name] [--all] [--context N] [--no-tests] [--reviews]
+# pr-threads <pr> [--repo owner/name] [--all] [--context N] [--no-tests] [--reviews] [--authors login,login]
 #
 # One call that replaces the 10-12 discovery turns an agent spends per review
 # finding: every unresolved review thread (paginated past GitHub's silent
@@ -12,12 +12,16 @@
 # thread count — an earlier review was declared merge-ready with 0 threads and a
 # CHANGES_REQUESTED body finding.
 #
+# --authors keeps only threads and review bodies written by the listed Bot logins
+# (case, a trailing [bot] and a trailing -N are ignored when matching).
+#
 # Read-only. Run from inside the checkout whose files you want excerpted.
 # Output is markdown; feed it straight into a fix brief.
 
 set -o pipefail
 
-PR=""; REPO=""; ALL=0; CTX=20; TESTS=1; REVIEWS=0
+PR=""; REPO=""; ALL=0; CTX=20; TESTS=1; REVIEWS=0; AUTHORS=""
+usage() { echo "usage: pr-threads <pr> [--repo owner/name] [--all] [--context N] [--no-tests] [--reviews] [--authors login,login]" >&2; exit 64; }
 while [ $# -gt 0 ]; do
     case "$1" in
         --repo) REPO="$2"; shift 2 ;;
@@ -25,11 +29,15 @@ while [ $# -gt 0 ]; do
         --context) CTX="$2"; shift 2 ;;
         --no-tests) TESTS=0; shift ;;
         --reviews) REVIEWS=1; shift ;;
-        -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+        --authors) # reject a missing value, a following flag, or a list with no login in it
+            case "${2:-}" in -*) usage ;; esac
+            [ -n "$(printf '%s' "${2:-}" | tr -d ', \t')" ] || usage
+            AUTHORS="$2"; shift 2 ;;
+        -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
         *) PR="$1"; shift ;;
     esac
 done
-[ -z "$PR" ] && { echo "usage: pr-threads <pr> [--repo owner/name] [--all] [--context N] [--no-tests] [--reviews]" >&2; exit 64; }
+[ -z "$PR" ] && usage
 # shellcheck source=lib/resolve-pr-repo.sh
 . "$(dirname "$(readlink -f "$0")")/lib/resolve-pr-repo.sh"
 REPO=$(resolve_pr_repo pr-threads "$PR" "$REPO") || exit 64
@@ -45,13 +53,19 @@ fetch_threads() {
           reviewThreads(first: 100$after) {
             pageInfo { hasNextPage endCursor }
             nodes { id isResolved isOutdated path line originalLine
-              comments(first: 50) { totalCount nodes { databaseId author { login } createdAt body } } }
+              comments(first: 50) { totalCount nodes { databaseId author { __typename login } createdAt body } } }
           } } } }") || return 1
         printf '%s\n' "$page" | jq -c '.data.repository.pullRequest.reviewThreads.nodes[]'
         if [ "$(printf '%s' "$page" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage')" != "true" ]; then break; fi
         cursor=$(printf '%s' "$page" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.endCursor')
     done
 }
+
+NORM_DEF='def norm: ascii_downcase | sub("\\[bot\\]$"; "") | sub("-[0-9]+$"; ""); '
+LIST_JSON=null
+if [ -n "$AUTHORS" ]; then
+    LIST_JSON=$(jq -cn --arg a "$AUTHORS" "$NORM_DEF"'$a | split(",") | map(gsub("^\\s+|\\s+$"; "") | norm) | map(select(length>0))')
+fi
 
 covering_tests() {
     # Tests that import the anchored file: co-located __tests__/<name>.test.*
@@ -71,7 +85,7 @@ review_body_findings() {
     local head reviews
     head=$(gh pr view "$PR" --repo "$REPO" --json headRefOid --jq .headRefOid 2>/dev/null)
     reviews=$(gh api "repos/$REPO/pulls/$PR/reviews" --paginate 2>/dev/null \
-        | jq -c --arg head "$head" --arg bot "${AI_REVIEW_BOT:-}" '.[] | select(($bot=="" or .user.login==$bot) and .commit_id==$head and .state!="DISMISSED" and (.body|length)>0) | select(.body | test("ai-review:approval") | not)')
+        | jq -c --arg head "$head" --arg bot "${AI_REVIEW_BOT:-}" --argjson list "$LIST_JSON" "$NORM_DEF"'.[] | select(($bot=="" or .user.login==$bot) and .commit_id==$head and .state!="DISMISSED" and (.body|length)>0) | select($list==null or (.user.type=="Bot" and (.user.login|norm|IN($list[])))) | select(.body | test("ai-review:approval") | not)')
     echo "# Review-body findings on head ${head:0:8} (no thread — not counted above)"
     echo
     echo "An engine review body SUMMARISES the inline threads listed above. A body is an item only for a defect no thread on this head anchors; otherwise it is a duplicate, not a second finding."
@@ -95,8 +109,18 @@ THREADS=$(fetch_threads) || { echo "pr-threads: GraphQL query failed" >&2; exit 
 TOTAL=$(printf '%s\n' "$THREADS" | grep -c . )
 if [ "$ALL" = 1 ]; then SEL="$THREADS"; else SEL=$(printf '%s\n' "$THREADS" | jq -c 'select(.isResolved==false)'); fi
 COUNT=$(printf '%s\n' "$SEL" | grep -c .)
+SUFFIX=""
+if [ -n "$AUTHORS" ]; then
+    # Count only unresolved threads as "from other authors", also under --all.
+    UNRES_BEFORE=$(printf '%s\n' "$SEL" | jq -c 'select(.isResolved==false)' | grep -c .)
+    SEL=$(printf '%s\n' "$SEL" | jq -c --argjson list "$LIST_JSON" "$NORM_DEF"'select(.comments.nodes[0].author.__typename=="Bot" and ((.comments.nodes[0].author.login // "") | norm | IN($list[])))')
+    KEPT=$(printf '%s\n' "$SEL" | grep -c .)
+    UNRES_KEPT=$(printf '%s\n' "$SEL" | jq -c 'select(.isResolved==false)' | grep -c .)
+    SUFFIX=" (authors: ${AUTHORS}; $((UNRES_BEFORE - UNRES_KEPT)) unresolved from other authors not listed)"
+    COUNT=$KEPT
+fi
 
-if [ "$ALL" = 1 ]; then echo "# PR #$PR ($REPO): all $TOTAL review threads"; else echo "# PR #$PR ($REPO): $COUNT unresolved of $TOTAL review threads"; fi
+if [ "$ALL" = 1 ]; then echo "# PR #$PR ($REPO): all $TOTAL review threads$SUFFIX"; else echo "# PR #$PR ($REPO): $COUNT unresolved of $TOTAL review threads$SUFFIX"; fi
 [ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = true ] || echo "(not inside a git checkout: file excerpts and covering tests will be skipped — run from the PR's worktree)"
 echo
 if [ "$COUNT" = 0 ]; then [ "$REVIEWS" = 1 ] && review_body_findings; exit 0; fi

@@ -10,7 +10,7 @@ def install(config):
     if not support.is_dir():
         raise SystemExit("Support missing: share a bundle made by bin/package-oneshot.py, not the raw skill folder.")
     pairs = [(skill, config / "skills/oneshot-pipeline")]
-    for group in ("agents", "bin", "hooks"):
+    for group in ("agents", "bin", "hooks", "skills"):
         pairs.extend((source, config / group / source.name)
                      for source in sorted((support / group).iterdir()))
     # Check every destination before making changes. Existing unrelated links

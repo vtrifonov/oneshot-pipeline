@@ -348,6 +348,24 @@ class ReportTest(unittest.TestCase):
         self.assertEqual([s["reviewer_id"] for s in skeleton],
                          ["p7 correctness/testing review", "p7 PR1 recheck C-1", "p8 PR1 pre-pr-aie review"])
 
+    def test_agent_started_after_the_done_mark_is_named_in_a_note(self):
+        agent_dir = self.config / "projects" / "-proj" / "session-1" / "subagents"
+        write_jsonl(agent_dir / "agent-p11.jsonl", [
+            user("2026-10-20T10:02:30Z", "brief"),
+            assistant("2026-10-20T10:02:30Z", "msg-p11", "claude-sonnet-5-5", 100, 0, "medium", "req-p11", 0,
+                      sidechain=True),
+        ])
+        (agent_dir / "agent-p11.meta.json").write_text(json.dumps(
+            {"description": "p11 metrics and run summary", "name": "general-purpose", "spawnDepth": 1}))
+        out, all_rows = self.report()
+        self.assertNotIn("p11 metrics and run summary", [r["step"] for r in all_rows if r["kind"] == "agent"])
+        self.assertIn("1 agent ran after the done mark", out)
+        self.assertIn("p11 metrics and run summary", out)
+
+    def test_no_late_agent_note_when_every_agent_ran_before_the_done_mark(self):
+        out, _ = self.report()
+        self.assertNotIn("after the done mark", out)
+
     def test_csv_carries_the_new_columns(self):
         csv_path = Path(self.temporary.name) / "step-metrics.csv"
         result = subprocess.run(["python3", str(SCRIPT), "report", self.slug, "--csv", str(csv_path),

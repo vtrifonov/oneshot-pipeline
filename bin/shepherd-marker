@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# shepherd-marker release <worktree>
+#
+# Removes the shepherd-wave claim marker, <git dir of worktree>/shepherd-fixer.running,
+# without a recursive delete. The marker holds only `started-at` and `owner`; anything
+# else in it is left in place and reported, so this never deletes more than it knows.
+# A plain `rm -r` of the marker hits the `Bash(rm -r *)` ask rule on every wave.
+set -euo pipefail
+
+usage() {
+  echo "usage: shepherd-marker release <worktree>" >&2
+  exit 2
+}
+
+[ "$#" -eq 2 ] || usage
+[ "$1" = release ] || usage
+wt=$2
+
+gitdir=$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null) || {
+  echo "shepherd-marker: not a git worktree: $wt" >&2
+  exit 1
+}
+marker="$gitdir/shepherd-fixer.running"
+
+if [ -L "$marker" ]; then
+  echo "shepherd-marker: $marker is a symlink; left in place" >&2
+  exit 1
+fi
+if [ ! -e "$marker" ]; then
+  echo "shepherd-marker: no marker at $marker"
+  exit 0
+fi
+if [ ! -d "$marker" ]; then
+  echo "shepherd-marker: $marker is not a directory; left in place" >&2
+  exit 1
+fi
+
+rm -f -- "$marker/started-at" "$marker/owner"
+if ! rmdir -- "$marker" 2>/dev/null; then
+  echo "shepherd-marker: $marker holds unexpected files; left in place:" >&2
+  ls -A -- "$marker" >&2
+  exit 1
+fi
+echo "shepherd-marker: released $marker"

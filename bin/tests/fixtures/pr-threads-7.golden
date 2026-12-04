@@ -1,0 +1,38 @@
+# PR #7 (acme/widgets): 2 unresolved of 3 review threads
+
+## lib/util.ts:30  ·  codex  ·  comment 101  ·  thread T1  ·  replies 0
+
+**P1** Fence the claim on attemptId.
+
+### lib/util.ts lines 28-32 (current worktree)
+```
+    28  line 28 of util
+    29  line 29 of util
+>   30  line 30 of util
+    31  line 31 of util
+    32  line 32 of util
+```
+
+### covering tests
+- lib/__tests__/util.test.ts
+
+close with: pr-thread-close 7 101 <sha> "<what changed>"
+
+---
+
+## lib/missing.ts:9  ·  example-reviewer  ·  comment 103  ·  thread T3  ·  replies 0
+
+Second-page finding — a 100-cap reader never sees this.
+
+### lib/missing.ts: not present in this worktree (deleted or renamed?)
+
+close with: pr-thread-close 7 103 <sha> "<what changed>"
+
+---
+
+# Review-body findings on head feedface (no thread — not counted above)
+
+An engine review body SUMMARISES the inline threads listed above. A body is an item only for a defect no thread on this head anchors; otherwise it is a duplicate, not a second finding.
+
+(none: no bot review on this head yet, or only the approval decision)
+

@@ -30,9 +30,14 @@ case "$*" in
     "pr view 7 --repo acme/widgets --json id --jq .id") echo "PR_node7" ;;
     "pr view 8 --repo acme/widgets --json id --jq .id") echo "GraphQL: Could not resolve to a PullRequest with the number of 8." >&2; exit 1 ;;
     "pr view 8 --repo acme/widgets --json number --jq .number") echo "8" ;;
+    "pr view 9 --repo acme/widgets --json id --jq .id") echo "PR_node9" ;;
+    "pr view 9 --repo acme/widgets --json headRefOid --jq .headRefOid") echo "feedfacefeedfacefeedfacefeedfacefeedface" ;;
+    "api repos/acme/widgets/pulls/9/reviews --paginate") cat "$GH_FIXTURES/reviews-9.json" ;;
     api\ graphql*)
         q="$*"
-        if printf '%s' "$q" | grep -q 'resolveReviewThread'; then
+        if printf '%s' "$q" | grep -q 'number: 9)'; then
+            cat "$GH_FIXTURES/threads-9.json"
+        elif printf '%s' "$q" | grep -q 'resolveReviewThread'; then
             echo '{"data":{"resolveReviewThread":{"thread":{"isResolved":true}}}}'; touch "$GH_STATE/resolved"
         elif printf '%s' "$q" | grep -q 'after: "CUR1"'; then
             cat "$GH_FIXTURES/threads-page2.json"
@@ -101,6 +106,39 @@ check "pr-threads --all includes resolved, flags it" 0 "$rc" "$out" 'all 3 revie
 if printf '%s' "$out" | grep -q 'covering tests'; then bad "pr-threads --no-tests" "$out"; else ok; fi
 out=$("$BIN/pr-threads" 2>&1); rc=$?
 check "pr-threads usage" 64 "$rc" "$out" 'usage:'
+(cd "$REPO" && "$BIN/pr-threads" 7 --context 2 --reviews > "$TMP/noflag.out" 2>&1)
+if cmp -s "$TMP/noflag.out" "$BIN/tests/fixtures/pr-threads-7.golden"; then ok; else bad "pr-threads: no-flag output byte-identical to the golden" "$(diff "$TMP/noflag.out" "$BIN/tests/fixtures/pr-threads-7.golden" 2>&1 | head -20)"; fi
+
+# --authors: PR 9 holds four unresolved threads, two by the Bot, two by Users, plus one resolved User thread.
+cat > "$GH_FIXTURES/threads-9.json" <<'J'
+{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[
+ {"id":"A1","isResolved":false,"isOutdated":false,"path":"lib/util.ts","line":10,"originalLine":10,"comments":{"totalCount":1,"nodes":[{"databaseId":201,"author":{"__typename":"Bot","login":"example-reviewer"},"createdAt":"2026-09-07T10:00:00Z","body":"BOTONE-body"}]}},
+ {"id":"A2","isResolved":false,"isOutdated":false,"path":"lib/util.ts","line":11,"originalLine":11,"comments":{"totalCount":1,"nodes":[{"databaseId":202,"author":{"__typename":"Bot","login":"example-reviewer-2"},"createdAt":"2026-09-07T10:00:00Z","body":"BOTTWO-body"}]}},
+ {"id":"A3","isResolved":false,"isOutdated":false,"path":"lib/util.ts","line":12,"originalLine":12,"comments":{"totalCount":1,"nodes":[{"databaseId":203,"author":{"__typename":"User","login":"example-reviewer"},"createdAt":"2026-09-07T10:00:00Z","body":"USERSAME-body"}]}},
+ {"id":"A4","isResolved":false,"isOutdated":false,"path":"lib/util.ts","line":13,"originalLine":13,"comments":{"totalCount":1,"nodes":[{"databaseId":204,"author":{"__typename":"User","login":"codex"},"createdAt":"2026-09-07T10:00:00Z","body":"USERCODEX-body"}]}},
+ {"id":"A5","isResolved":true,"isOutdated":false,"path":"lib/util.ts","line":14,"originalLine":14,"comments":{"totalCount":1,"nodes":[{"databaseId":205,"author":{"__typename":"User","login":"codex"},"createdAt":"2026-09-07T10:00:00Z","body":"RESOLVEDUSER-body"}]}}
+]}}}}}
+J
+printf '[{"user":{"login":"example-reviewer[bot]","type":"Bot"},"state":"COMMENTED","commit_id":"feedfacefeedfacefeedfacefeedfacefeedface","submitted_at":"2026-10-09T10:00:00Z","body":"BOTREVIEW-body"},{"user":{"login":"example-reviewer","type":"User"},"state":"COMMENTED","commit_id":"feedfacefeedfacefeedfacefeedfacefeedface","submitted_at":"2026-10-09T10:01:00Z","body":"USERREVIEW-body"}]' > "$GH_FIXTURES/reviews-9.json"
+out=$(cd "$REPO" && "$BIN/pr-threads" 9 --repo acme/widgets --no-tests --authors example-reviewer 2>&1); rc=$?
+check "pr-threads --authors keeps only the Bot threads" 0 "$rc" "$out" \
+    '# PR #9 \(acme/widgets\): 2 unresolved of 5 review threads \(authors: example-reviewer; 2 unresolved from other authors not listed\)' 'BOTONE-body' 'BOTTWO-body'
+if printf '%s' "$out" | grep -qE 'USERSAME-body|USERCODEX-body'; then bad "pr-threads --authors drops User threads" "$out"; else ok; fi
+out=$(cd "$REPO" && env -u AI_REVIEW_BOT "$BIN/pr-threads" 9 --repo acme/widgets --no-tests --reviews --authors 'Example-Reviewer[bot]' 2>&1); rc=$?
+check "pr-threads --reviews --authors keeps the Bot review body" 0 "$rc" "$out" 'BOTREVIEW-body' 'BOTONE-body'
+if printf '%s' "$out" | grep -q 'USERREVIEW-body'; then bad "pr-threads --reviews --authors drops the User review body" "$out"; else ok; fi
+out=$("$BIN/pr-threads" 9 --repo acme/widgets --authors '' 2>&1); rc=$?
+check "pr-threads --authors empty value" 64 "$rc" "$out" 'usage:'
+out=$("$BIN/pr-threads" 9 --repo acme/widgets --authors 2>&1); rc=$?
+check "pr-threads --authors missing value" 64 "$rc" "$out" 'usage:'
+out=$("$BIN/pr-threads" 9 --repo acme/widgets --authors --all 2>&1); rc=$?
+check "pr-threads --authors rejects a flag as its value" 64 "$rc" "$out" 'usage:'
+out=$("$BIN/pr-threads" 9 --repo acme/widgets --authors ' , ' 2>&1); rc=$?
+check "pr-threads --authors rejects a list of only commas" 64 "$rc" "$out" 'usage:'
+out=$(cd "$REPO" && "$BIN/pr-threads" 9 --repo acme/widgets --no-tests --authors example-reviewer --all 2>&1); rc=$?
+check "pr-threads --authors combines with --all" 0 "$rc" "$out" \
+    '# PR #9 \(acme/widgets\): all 5 review threads \(authors: example-reviewer; 2 unresolved from other authors not listed\)' 'BOTONE-body' 'BOTTWO-body'
+if printf '%s' "$out" | grep -qE 'USERSAME-body|USERCODEX-body'; then bad "pr-threads --authors --all drops User threads" "$out"; else ok; fi
 
 # ---------------------------------------------------------------- pr-thread-close
 : > "$GH_LOG"; rm -f "$GH_STATE/resolved"
@@ -268,6 +306,8 @@ if python3 "$BIN/tests/run-metrics-report.test.py" >"$TMP/rr.out" 2>&1; then ok;
 if bash "$BIN/tests/derived-check.test.sh" >"$TMP/dc.out" 2>&1; then ok; else bad "derived-check.test.sh" "$(cat "$TMP/dc.out")"; fi
 if bash "$BIN/tests/resolve-pr-repo.test.sh" >"$TMP/rpr.out" 2>&1; then ok; else bad "resolve-pr-repo.test.sh" "$(cat "$TMP/rpr.out")"; fi
 if bash "$BIN/tests/thread-watch.test.sh" >"$TMP/tw.out" 2>&1; then ok; else bad "thread-watch.test.sh" "$(cat "$TMP/tw.out")"; fi
+
+if bash "$BIN/tests/shepherd-wave.test.sh" >"$TMP/sv.out" 2>&1; then ok; else bad "shepherd-wave.test.sh" "$(cat "$TMP/sv.out")"; fi
 
 echo "passed=$pass failed=$fail"
 [ "$fail" = 0 ]
