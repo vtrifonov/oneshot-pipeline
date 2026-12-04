@@ -437,6 +437,9 @@ def ledger_append_problems(existing, new_records):
                             "and say how it was decided in `rationale`")
         if "status" in rec and rec["status"] not in LEDGER_STATUSES:
             problems.append(f"{fid}: `status` is `{rec['status']}`; use one of {', '.join(LEDGER_STATUSES)}")
+        if str(rec.get("severity") or "").strip().lower() == "question":
+            problems.append(f"{fid}: `question` is not a severity; give the open question the BLOCKER, MAJOR or "
+                            "MINOR its scenario earns, with `disposition: unresolved` until the owner rules")
         held = final_disposition(state)
         if held and (disposition not in (None, held)
                      or ("duplicate_of" in rec and rec["duplicate_of"] != state.get("duplicate_of"))):

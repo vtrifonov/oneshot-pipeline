@@ -13,7 +13,7 @@ mtime):
 | File | One row per | Joined from |
 |---|---|---|
 | `runs.json` | run | `runs/<folder>/run-summary.json` (or a multi-PR run's per-PR `run-summary-pr<n>.json` files, merged: run-level fields from the first, every PR in `prs`, every quality note), the `metrics.csv` row (by PR number, else by Jira key in the run id; a multi-PR run's other PRs' rows go to `csv_more`), step totals, the ledger's accepted B/M/m, `metrics_quality_notes` failure classes, papercuts on the same date and project |
-| `steps.json` | step-metrics row (phase, controller, inline, agent, task, total) | `runs/<folder>/step-metrics.json`, else that run's rows in `step-metrics.csv`; plus `run_id`, `lane`, `mode`, `date`. Rows reported since 2026-10-28 also carry `effort`, `thinking_tokens`, `thinking_s` and `latency_s`; since 2026-11-03 `phase_basis` (`prefix`: the dispatch description's `pN` set the phase; `mark`: the phase mark active at the time did); since 2026-11-26 `pr`, the PR index of a multi-PR run's phase track (`mark … phase N --pr K`, or `PRk` in a dispatch description), empty for run-level rows |
+| `steps.json` | step-metrics row (phase, controller, inline, agent, task, total) | `runs/<folder>/step-metrics.json`, else that run's rows in `step-metrics.csv`; plus `run_id`, `lane`, `mode`, `date`. Rows reported since 2026-10-28 also carry `effort`, `thinking_tokens`, `thinking_s` and `latency_s`; since 2026-11-03 `phase_basis` (`prefix`: the dispatch description's `pN` set the phase; `mark`: the phase mark active at the time did; since 2026-12-04 `pr`: an unprefixed description named a PR, and that PR's latest phase mark did); since 2026-11-26 `pr`, the PR index of a multi-PR run's phase track (`mark … phase N --pr K`, or `PRk` in a dispatch description), empty for run-level rows |
 | `reviews.json` | reviewer pass | `review-runs.jsonl`, with `reported`/`accepted` parsed to `[B, M, m]` and `accepted_bm`; `lens` normalised to `<stage>:<scope>` (`code:correctness-testing`, `spec:security`, `code:recheck`, …) and the ledger's spelling kept in `lens_raw`; `effort` and `thinking_tokens` when the skeleton carried them |
 
 A run with artifacts in a target repository is copied into `runs/<run_id>/` first (the four
@@ -119,6 +119,11 @@ The final report always has one line on the refresh: `dashboard: refreshed` or `
 - Multi-PR runs marked per PR (since 2026-11-26) have one phase row per (phase, PR), so the lane medians
   compare one PR's Phase 7 with another's; older multi-PR runs have one row for all PRs and inflate
   the medians they join.
+- Rows reported before 2026-12-04 credit an unprefixed agent that names a PR (`PR 3 T14-T16`) to the
+  latest phase mark of any PR, and run every PR's last phase to the end of the run even after it
+  merged. Since then such an agent follows its PR's track, and a `merged` mark
+  (`mark <slug> merged --pr <K>`) ends that PR's phase window. One run's 13h "phase 8 PR3" held 7h42
+  idle and 3h57 wait under the old rules.
 - Before 2026-11-26, a multi-PR run's per-PR summaries were not read: its other PRs showed as separate
   `csv-…` rows, and the run count was about 80 higher.
 

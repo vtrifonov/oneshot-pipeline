@@ -124,9 +124,11 @@ class PrPhaseMarkTest(unittest.TestCase):
         self.assertIn("run-metrics.py mark ab-1 phase 8 --pr 2", result.stderr)
 
     def test_a_pr_with_no_phase_mark_is_denied(self):
-        result = self.dispatch("p6 PR3 T1/4 implementer")
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("PR 3 has no phase mark", result.stderr)
+        for description in ("p6 PR3 T1/4 implementer", "p6 PR 3 T1/4 implementer"):
+            with self.subTest(description=description):
+                result = self.dispatch(description)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("PR 3 has no phase mark", result.stderr)
 
     def test_the_latest_mark_by_time_decides(self):
         self.marks("2026-12-03T16:00:00Z\tphase\t8\tpr=2", "2026-12-03T15:20:00Z\tphase\t7\tpr=2")
@@ -159,6 +161,60 @@ class PrPhaseMarkTest(unittest.TestCase):
 
     def test_override_lets_a_cross_phase_dispatch_through(self):
         result = self.dispatch("p8 PR2 rebase", prompt="effort-guard: override PR 2 rebase before its Phase 8\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class UnprefixedDispatchTest(unittest.TestCase):
+    """While the session's run has no `done` mark, a dispatch without a `pN` prefix is denied."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        self.env = {**os.environ, "ONESHOT_CONTROLLER_OK_DIR": str(self.root / "ok"),
+                    "ONESHOT_RUN_ROOT": str(self.root / "runs")}
+        self.run_dir = self.root / "runs" / "ab-2"
+        self.run_dir.mkdir(parents=True)
+        (self.run_dir / "marks.tsv").write_text("2026-12-03T12:00:00Z\tphase\t0\n2026-12-03T14:00:00Z\tphase\t8\tpr=3\n")
+        self.transcript = self.root / "session.jsonl"
+        self.transcript.write_text(json.dumps({"type": "assistant", "message": {"model": "claude-opus-5-5", "content": [
+            {"type": "tool_use", "name": "Bash",
+             "input": {"command": "python3 ~/.claude/skills/oneshot-pipeline/scripts/run-metrics.py mark ab-2 phase 0"}}
+        ]}, "effort": "medium"}) + "\n")
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def dispatch(self, description, prompt="brief"):
+        return run_hook(description, model="sonnet", effort="medium", prompt=prompt, env=self.env,
+                        extra={"transcript_path": str(self.transcript), "session_id": "s-1"})
+
+    def test_an_unprefixed_dispatch_during_a_run_is_denied(self):
+        for description in ("PR 3 T14-T16 public-api", "PR4 review: correctness", "Recon the request forms"):
+            with self.subTest(description=description):
+                result = self.dispatch(description)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("pipeline run active (ab-2", result.stderr)
+                self.assertIn("p<N> [PR<k>]", result.stderr)
+
+    def test_a_prefixed_dispatch_during_a_run_passes(self):
+        self.assertEqual(self.dispatch("p8 PR3 rebase").returncode, 0)
+
+    def test_an_unprefixed_dispatch_with_no_run_passes(self):
+        self.transcript.write_text(json.dumps({"type": "user", "message": {"content": "hi"}}) + "\n")
+        self.assertEqual(self.dispatch("PR 3 T14-T16 public-api").returncode, 0)
+        self.assertEqual(run_hook("PR 3 T14-T16 public-api", env=self.env).returncode, 0)
+
+    def test_an_unprefixed_dispatch_without_run_files_passes(self):
+        (self.run_dir / "marks.tsv").unlink()
+        self.assertEqual(self.dispatch("PR 3 T14-T16 public-api").returncode, 0)
+
+    def test_an_unprefixed_dispatch_after_the_done_mark_passes(self):
+        with (self.run_dir / "marks.tsv").open("a") as fh:
+            fh.write("2026-12-04T09:00:00Z\tdone\t\n")
+        self.assertEqual(self.dispatch("Recon for the next ticket").returncode, 0)
+
+    def test_override_lets_an_unprefixed_dispatch_through(self):
+        result = self.dispatch("Recon for the next ticket", prompt="effort-guard: override not run work\nbrief")
         self.assertEqual(result.returncode, 0, result.stderr)
 
 

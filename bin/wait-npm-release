@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Wait until an npm package version is published, then print it.
+
+wait-npm-release <package> (--version <exact> | --after <ISO>) [--interval 30] [--timeout 3600]
+
+--version  polls `npm view <package>@<version> version` until it prints that version.
+--after    polls `npm view <package> versions --json`, then `npm view <package>@<v> time[<v>]`
+           for each release version (no prerelease tag) not yet looked up, and prints the
+           earliest one published after the time.
+
+It never reads the `latest` dist-tag, which can lag a publish or point at another line, and
+never `npm view <package> time`, whose whole-package output overflows the child-process
+buffer (ENOBUFS) on packages with many prereleases.
+
+Exit 0 prints the version. Exit 1: an npm call failed; its message is printed, and a failure
+is never read as "not published yet" (npm's E404 "No match found for version" for --version
+is the one answer that means that). Exit 2: --timeout reached. Exit 64: usage.
+"""
+import argparse
+import datetime as dt
+import json
+import re
+import subprocess
+import sys
+import time
+
+RELEASE = re.compile(r"^\d+\.\d+\.\d+(\+[0-9A-Za-z.-]+)?$")
+VERSION_NOT_FOUND = "No match found for version"
+
+
+class NpmError(Exception):
+    pass
+
+
+def npm_view(*args):
+    try:
+        result = subprocess.run(["npm", "view", *args], capture_output=True, text=True)
+    except OSError as err:
+        raise NpmError(f"npm view {' '.join(args)}: {err}") from err
+    if result.returncode != 0:
+        raise NpmError(f"npm view {' '.join(args)} exited {result.returncode}: "
+                       f"{(result.stderr or result.stdout).strip()}")
+    return result.stdout.strip()
+
+
+def parse_time(raw):
+    when = dt.datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+    return when if when.tzinfo else when.replace(tzinfo=dt.timezone.utc)
+
+
+def published_version(package, version):
+    try:
+        out = npm_view(f"{package}@{version}", "version")
+    except NpmError as err:
+        if VERSION_NOT_FOUND in str(err):
+            return None
+        raise
+    return version if version in out.split() else None
+
+
+def release_versions(package):
+    raw = npm_view(package, "versions", "--json")
+    try:
+        versions = json.loads(raw) if raw else []
+    except ValueError as err:
+        raise NpmError(f"npm view {package} versions --json printed no JSON: {raw[:200]!r}") from err
+    if isinstance(versions, str):
+        versions = [versions]
+    return [v for v in versions if isinstance(v, str) and RELEASE.match(v)]
+
+
+def publish_time(package, version):
+    raw = npm_view(f"{package}@{version}", f"time[{version}]")
+    try:
+        return parse_time(raw)
+    except ValueError as err:
+        raise NpmError(f"npm view {package}@{version} time[{version}] printed no time: {raw[:200]!r}") from err
+
+
+def released_after(package, after, known):
+    for version in reversed(release_versions(package)):
+        if version not in known:
+            known[version] = publish_time(package, version)
+        if known[version] <= after:
+            break
+    newer = [(when, version) for version, when in known.items() if when > after]
+    return min(newer)[1] if newer else None
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="wait-npm-release", description=__doc__.splitlines()[0])
+    parser.add_argument("package")
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--version")
+    target.add_argument("--after", help="ISO time; the first release published after it")
+    parser.add_argument("--interval", type=float, default=30)
+    parser.add_argument("--timeout", type=float, default=3600)
+    try:
+        args = parser.parse_args()
+    except SystemExit as stop:
+        return 0 if stop.code == 0 else 64
+    try:
+        after = parse_time(args.after) if args.after else None
+    except ValueError:
+        print(f"wait-npm-release: --after takes an ISO time, not {args.after!r}", file=sys.stderr)
+        return 64
+    known = {}
+    deadline = time.monotonic() + args.timeout
+    while True:
+        try:
+            found = (published_version(args.package, args.version) if args.version
+                     else released_after(args.package, after, known))
+        except NpmError as err:
+            print(f"wait-npm-release: {err}", file=sys.stderr)
+            return 1
+        if found:
+            print(found)
+            return 0
+        if time.monotonic() + args.interval > deadline:
+            wanted = f"{args.package}@{args.version}" if args.version else f"a {args.package} release after {args.after}"
+            print(f"wait-npm-release: TIMEOUT after {round(args.timeout)}s: {wanted} not published", file=sys.stderr)
+            return 2
+        time.sleep(args.interval)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

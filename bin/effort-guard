@@ -2,7 +2,11 @@
 """PreToolUse hook (Agent): one-shot pipeline dispatches carry the model-matrix model and effort.
 
 The pipeline's dispatch descriptions start with the phase (`p3 spec-security review`,
-`p6 T4-5/15 implementer`, `p10 wave-2 fixer`). Any other Agent call passes untouched.
+`p6 T4-5/15 implementer`, `p10 wave-2 fixer`). Any other Agent call passes, unless a run is
+in progress for this session: the slug of the session's latest `run-metrics.py mark <slug>`
+command has a /tmp/<slug>/marks.tsv with no `done` mark. Then an unprefixed dispatch is denied,
+because its tokens would land in whatever phase was marked last and the matrix checks never see
+it (a run's `PR 3 T14-T16` and `PR4 review: correctness` dispatches did both).
 
 Measured before this hook (30 runs, 2026-10-28 to 2026-11-10): the matrix pinned opus
 agents at `medium`, yet in 20 runs every opus agent ran at `high`, the session default,
@@ -24,7 +28,8 @@ session's latest `run-metrics.py mark <slug>` command; with none, or no run file
 check passes.
 
 `effort-guard: override <reason>` in the brief allows a different effort, an unflagged
-opus dispatch or a dispatch outside its PR's marked phase; it never excuses a missing
+opus dispatch, a dispatch outside its PR's marked phase or an unprefixed dispatch during a
+run; it never excuses a missing
 `model` or `effort`. Exit 2 denies; stderr says why.
 
 It also checks the controller: the session that dispatches. The matrix runs it on `opus`
@@ -47,7 +52,7 @@ ESCALATED = re.compile(r"^\s*[-*]?\s*Escalated after:\s*\S", re.M | re.I)
 JUSTIFIED = re.compile(r"^\s*[-*]?\s*(Complexity risk|Escalated after):\s*\S", re.M | re.I)
 
 
-PR_IN_DESCRIPTION = re.compile(r"\bPR(\d{1,2}[a-z]?)\b", re.I)
+PR_IN_DESCRIPTION = re.compile(r"\bPR ?(\d{1,2}[a-z]?)\b", re.I)
 MARK_SLUG = re.compile(r"run-metrics\.py mark ([A-Za-z0-9._-]+) ")
 
 
@@ -128,6 +133,30 @@ def run_slug(lines):
     return None
 
 
+def run_in_progress(lines):
+    """The slug of the session's run while its marks.tsv has no `done` mark; None otherwise."""
+    slug = run_slug(lines)
+    if not slug:
+        return None
+    try:
+        with open(os.path.join(RUN_ROOT, slug, "marks.tsv")) as fh:
+            kinds = {line.split("\t")[1] for line in fh if line.count("\t")}
+    except OSError:
+        return None
+    return None if "done" in kinds else slug
+
+
+def check_unprefixed(description, prompt, lines):
+    """While a run is in progress, every dispatch names its phase."""
+    slug = run_in_progress(lines)
+    if not slug or OVERRIDE.search(prompt):
+        return
+    deny(f"pipeline run active ({slug}, no `done` mark): '{description}' has no phase prefix. Prefix the "
+         "description with p<N> [PR<k>] (`p8 PR3 correctness review`); dispatch names drive phase metrics "
+         "and the model matrix. A dispatch that is not run work carries `effort-guard: override <reason>` "
+         "in the brief.")
+
+
 def latest_pr_phase(marks_text, pr):
     """The label of PR `pr`'s latest phase mark by time, or None."""
     latest = None
@@ -200,10 +229,11 @@ def main():
     inp = payload.get("tool_input") or {}
     description = inp.get("description") or ""
     match = PHASE.match(description)
+    lines = transcript_tail(payload.get("transcript_path"))
     if not match:
+        check_unprefixed(description, inp.get("prompt") or "", lines)
         return
     phase = int(match.group(1))
-    lines = transcript_tail(payload.get("transcript_path"))
     check_controller(payload, description, lines)
     model = (inp.get("model") or "").lower()
     effort = (inp.get("effort") or "").lower()

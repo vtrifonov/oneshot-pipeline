@@ -56,3 +56,38 @@ Source: a two-PR, two-repository run, its Phase 11 notes, and an independent rev
 - **Why:** the run's marks lived only in `/tmp`; its dashboard refresh was skipped because the repository settings deny `ArtifactData`.
 
 - Tests: `bin/tests/run-metrics-ledger.test.py`, `bin/tests/ledger-guard.test.py`, `bin/tests/effort-guard.test.py` (`PrPhaseMarkTest`), `bin/tests/metrics-rollup.test.py` (superseded findings).
+
+## 2026-12-04 — four-PR run retro
+
+Source: the retro of a four-PR run, an evidence audit of its proposals and a process critique of them.
+
+### 1. Guards in every profile; no unprefixed dispatch mid-run
+
+- **Before:** `effort-guard` returned early on a description with no `pN` prefix, and `link.sh` and the hook registration covered one config root. The run went under a second profile whose settings.json had none of `effort-guard`, `writer-guard` or `ledger-guard`, and its `PR 3 T14-T16` and `PR4 review: correctness` dispatches carried no prefix.
+- **After:** while the session's run has a `marks.tsv` with no `done` mark, `effort-guard` denies an unprefixed dispatch ("pipeline run active: prefix the description with p<N> [PR<k>]"); `effort-guard: override <reason>` still lets one through. No run, or a `done` mark, passes as before. `reference/distribution.md` says `link.sh` and the hooks are per config root (`CLAUDE_CONFIG_DIR=<root> bash link.sh`, then that root's settings.json). Phase 0 checks the three guards are registered in the active root and tells the user before Phase 1 when one is missing.
+- **Why:** a rule already stated four times (mark phases per PR) did not hold because nothing enforced it in that profile.
+
+### 2. Reviewer Unknowns and known limits are triaged by class
+
+- **Before:** a reviewer note under Unknowns or out of lens never became a ledger record. A spec reviewer named the product decision that let a user discard a draft another party had authored; it never reached the owner. Triage ruled the class MINOR as a "narrow window", and the bot's later variant was rejected on that decision.
+- **After:** `reference/finding-contract.md` and `reference/review-policy.md`: every Unknown, open question and product decision is a numbered ledger record with a contract severity (never `question`; `ledger-append` refuses it) and `disposition: unresolved`, and goes to the owner at the next checkpoint (Phase 3 spec, Phase 5 plan). A known-limit ruling names the property the scenario depends on and every state where it holds. A known limit that deletes or overwrites user-authored data is BLOCKER-class: owner ruling or PR body, never parked as MINOR. A later finding in the class is `duplicate_of` the earlier id with `rediscovered_by`. Reviewer briefs ask for Unknowns as numbered findings.
+- **Why:** the defect escaped into a follow-up ticket and cost a 6-hour park, though two reviewers had found the class.
+
+### 3. Release wait and one re-pin
+
+- **Before:** SKILL.md gated a `published` dependency on `npm view <package> version`, which reads the `latest` dist-tag. The run re-pinned three times (prerelease, prerelease, release) with two lockfile conflicts, one from merging the base after the re-pin. A hand-rolled `npm view <package> time` watcher crashed on ENOBUFS, read the crash as "not yet" and spun for 29 minutes.
+- **After:** new `bin/wait-npm-release <package> (--version <exact> | --after <ISO>)`: polls the exact version, or the versions list plus one publish time per release version (`npm view <pkg>@<v> time[<v>]`), and prints the first release published after the time. It never reads `latest` or the whole time map, and a failing npm call exits 1 with the message. A prerelease pin is a local stand-in, never the gate; re-pin once, after merging the base, with the adapter's new "Contract re-pin recipe" field.
+- **Why:** the same slowdown had been logged three times before.
+
+### 4. Metrics credit
+
+- **Before:** an unprefixed agent was credited to the latest phase mark of any PR, and each PR's last phase ran to the end of the run.
+- **After:** `run-metrics.py report` credits an unprefixed agent that names a PR (`PR3`, `PR 3`, `PR4 review`) to that PR's own track (`phase_basis` = `pr`, `pr` on the row). `mark <slug> merged --pr <K>` ends PR K's phase window; later controller time goes to the latest track still open.
+- **Why:** the run's "phase 8 PR3" row (13h01) held PR 4's tasks, reviews and waves, 7h42 of idle and 3h57 of wait; two PRs' Phase 10 rows ran to the end of the run although both had merged hours earlier.
+
+### 5. Phase 10 long tail off the controller
+
+- **After:** once a PR waits on reviews, CI, merges or releases, the controller arms background waits and dispatches fresh shepherd waves; it resumes only on a notification (`reference/phase-10-shepherd.md`, SKILL.md phase map).
+- **Why:** one run's controller spent 100M tokens (20% of the run) polling over 13 hours and hit a usage limit.
+
+- Tests: `bin/tests/effort-guard.test.py` (`UnprefixedDispatchTest`), `bin/tests/wait-npm-release.test.py` (stub `npm`), `bin/tests/run-metrics-report.test.py` (PR-named credit, merged mark), `bin/tests/run-metrics-ledger.test.py` (`question` severity).

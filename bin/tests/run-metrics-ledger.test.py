@@ -55,6 +55,13 @@ class LedgerAppendTest(unittest.TestCase):
         self.assertIn("P8PR2-CX-2 already has the final disposition `rejected`", result.stderr)
         self.assertIn('"supersedes": "P8PR2-CX-2"', result.stderr)
 
+    def test_question_is_not_a_severity(self):
+        result = self.append({"id": "P3D-9", "severity": "question", "disposition": "unresolved", "status": "open"})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("P3D-9: `question` is not a severity", result.stderr)
+        result = self.append({"id": "P3D-9", "severity": "BLOCKER", "disposition": "unresolved", "status": "open"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_changing_duplicate_of_on_a_final_finding_is_refused(self):
         self.seed({"id": "A1", "severity": "MAJOR", "disposition": "accepted"},
                   {"id": "S1", "severity": "MAJOR", "disposition": "duplicate", "duplicate_of": "A1"})

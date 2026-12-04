@@ -305,6 +305,7 @@ if python3 "$BIN/tests/metrics-rollup.test.py" >"$TMP/mr.out" 2>&1; then ok; els
 if python3 "$BIN/tests/run-metrics-report.test.py" >"$TMP/rr.out" 2>&1; then ok; else bad "run-metrics-report.test.py" "$(cat "$TMP/rr.out")"; fi
 if python3 "$BIN/tests/run-metrics-ledger.test.py" >"$TMP/rl.out" 2>&1; then ok; else bad "run-metrics-ledger.test.py" "$(cat "$TMP/rl.out")"; fi
 if python3 "$BIN/tests/ledger-guard.test.py" >"$TMP/lg.out" 2>&1; then ok; else bad "ledger-guard.test.py" "$(cat "$TMP/lg.out")"; fi
+if python3 "$BIN/tests/wait-npm-release.test.py" >"$TMP/wnr.out" 2>&1; then ok; else bad "wait-npm-release.test.py" "$(cat "$TMP/wnr.out")"; fi
 if bash "$BIN/tests/derived-check.test.sh" >"$TMP/dc.out" 2>&1; then ok; else bad "derived-check.test.sh" "$(cat "$TMP/dc.out")"; fi
 if bash "$BIN/tests/resolve-pr-repo.test.sh" >"$TMP/rpr.out" 2>&1; then ok; else bad "resolve-pr-repo.test.sh" "$(cat "$TMP/rpr.out")"; fi
 if bash "$BIN/tests/thread-watch.test.sh" >"$TMP/tw.out" 2>&1; then ok; else bad "thread-watch.test.sh" "$(cat "$TMP/tw.out")"; fi

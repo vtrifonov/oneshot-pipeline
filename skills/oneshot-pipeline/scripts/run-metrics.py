@@ -12,6 +12,9 @@ Six subcommands (rollup and show live in metrics_rollup.py):
   mark <slug> start <step>     an inline controller step starts (e.g. p6-task-3, p8-gates)
   mark <slug> end <step>       that step ends
   mark <slug> done             the run is over; report counts nothing after this
+  mark <slug> merged --pr K    PR K merged: its phase track ends here, so later controller
+                               time goes to the latest PR track still open (or to "?" when
+                               none is), not to PR K. A later phase mark for PR K reopens it
   mark <slug> task <label> --agent "<dispatch description>"
                                a subagent starts plan task <label> (e.g. T7); run BY the
                                agent as the first command of each task it implements.
@@ -51,7 +54,10 @@ Claude Code transcripts, so nothing has to be logged by hand per agent:
   prefix wins because a multi-PR run marks phases once and then loops 6-10
   per PR, and the controller does not re-mark every switch. Phase rows keep
   mark-based wall time; their tokens follow the attribution. A phase that
-  only prefixes name gets a row without wall time and a note.
+  only prefixes name gets a row without wall time and a note. A description
+  with no pN prefix that names a PR ("PR 3 T14-T16", "PR4 review") takes
+  that PR's latest phase mark at its first message (`phase_basis` = pr),
+  when the PR has its own track; the row's `pr` is that PR.
 - --run-key KEY (repeatable): with keys given, an agent whose description
   names none of them and that has no task marks is left out and listed in a
   note. Use it when several runs shared one controller session (Jira keys,
@@ -125,7 +131,7 @@ NOT_REVIEWER = re.compile(r"\b(fix|fixes|fixer|fixing|flake|flaky|probe|implemen
 # Dispatch descriptions start with the phase they belong to: "p7 security review", "p6 PR2 T3/8 implementer".
 PHASE_PREFIX = re.compile(r"^p(\d{1,2})\b")
 # The PR index in a description ("p6 PR2 T3/8 implementer", "p7 PR2a review"); "PR 23712" is a PR number.
-PR_INDEX = re.compile(r"\bPR(\d{1,2}[a-z]?)\b")
+PR_INDEX = re.compile(r"\bPR ?(\d{1,2}[a-z]?)\b", re.IGNORECASE)
 PR_INDEX_VALUE = re.compile(r"^\d{1,2}[a-z]?$")
 # The task prefix of a description, normalised: "p6 pr2a t4-t6/9", "p6 t10/15", "p6 t4-5/15".
 TASK_PREFIX = re.compile(r"^p\d{1,2}(?: pr ?\d{1,2}[a-z]?)? t\d+(?:-t?\d+)?(?:/\d+)?(?=\s|$)")
@@ -226,8 +232,10 @@ def cmd_mark(args):
         sys.exit("mark phase needs a phase number")
     if args.kind == "task" and not (args.label and args.agent):
         sys.exit('mark task needs a task label and --agent "<dispatch description>"')
-    if args.pr and args.kind != "phase":
-        sys.exit("--pr goes on a phase mark only")
+    if args.kind == "merged" and (args.label or not args.pr):
+        sys.exit("mark merged takes --pr <index> and no label: `mark <slug> merged --pr 2`")
+    if args.pr and args.kind not in ("phase", "merged"):
+        sys.exit("--pr goes on a phase or merged mark only")
     if args.pr:
         index = args.pr.strip().lower()
         if not PR_INDEX_VALUE.match(index):
@@ -333,16 +341,37 @@ def pr_of(extra):
     return extra[3:] if extra.startswith("pr=") else ""
 
 
-def agent_phase(step, phase_marks, first):
-    """((phase, pr), basis): the description's pN prefix and PRk index, else the mark active at its first message."""
-    active = phase_at(phase_marks, first)
+def pr_named(step):
+    """The PR index a description names ('PR3', 'PR 3', 'pr2a'), normalized like `mark --pr`; '' for none."""
+    match = PR_INDEX.search(step or "")
+    return (match.group(1).lower().lstrip("0") or "0") if match else ""
+
+
+def pr_phase_at(phase_marks, ts, pr):
+    """The label of PR `pr`'s latest phase mark at ts, or None."""
+    current = None
+    for mark_ts, (phase, mark_pr) in phase_marks:
+        if mark_ts > ts:
+            break
+        if mark_pr == pr:
+            current = phase
+    return current
+
+
+def agent_phase(step, phase_marks, first, merged=()):
+    """((phase, pr), basis): the description's pN prefix and PRk index (`prefix`); else, for a description
+    that names a PR with its own phase track, that PR's phase at its first message (`pr`); else the mark
+    active at its first message (`mark`)."""
+    active = phase_at(phase_marks, first, merged)
+    named = pr_named(step)
     match = PHASE_PREFIX.match(step or "")
-    if not match:
-        return active, "mark"
-    phase = str(int(match.group(1)))
-    index = PR_INDEX.search(step or "")
-    pr = index.group(1) if index else (active[1] if active[0] == phase else "")
-    return (phase, pr), "prefix"
+    if match:
+        phase = str(int(match.group(1)))
+        return (phase, named or (active[1] if active[0] == phase else "")), "prefix"
+    track = pr_phase_at(phase_marks, first, named) if named else None
+    if track:
+        return (track, named), "pr"
+    return active, "mark"
 
 
 def agent_matches(step, keys):
@@ -539,28 +568,42 @@ def is_bookkeeping(target, artifacts):
     return bool(artifacts) and resolved.startswith(os.path.realpath(os.path.expanduser(artifacts)) + os.sep)
 
 
-def phase_at(phase_marks, ts):
-    """The (phase, pr) of the latest phase mark at ts, whatever its PR."""
+def mark_stop(phase_marks, i, end, merged=()):
+    """When phase mark i ends. A run-level mark ends at the next mark of any kind; a PR's mark ends at
+    that PR's next mark, the next run-level mark or that PR's `merged` mark, so PR tracks overlap."""
+    ts, (_, pr) = phase_marks[i]
+    stop = end
+    for later_ts, (_, later_pr) in phase_marks[i + 1:]:
+        if not pr or not later_pr or later_pr == pr:
+            stop = later_ts
+            break
+    merges = [merged_ts for merged_ts, merged_pr in merged if pr and merged_pr == pr and merged_ts > ts]
+    return min([stop] + merges)
+
+
+def phase_at(phase_marks, ts, merged=()):
+    """The (phase, pr) of the latest phase mark at ts, whatever its PR. A PR's mark stops counting at
+    that PR's `merged` mark: the latest mark still open takes the time, and ("?", "") when none is."""
     current = phase_marks[0][1] if phase_marks else ("?", "")
-    for mark_ts, phase in phase_marks:
+    latest = -1
+    for i, (mark_ts, phase) in enumerate(phase_marks):
         if mark_ts <= ts:
-            current = phase
+            current, latest = phase, i
         else:
             break
-    return current
+    if not merged or latest < 0:
+        return current
+    for i in range(latest, -1, -1):
+        if mark_stop(phase_marks, i, ts + dt.timedelta(seconds=1), merged) > ts:
+            return phase_marks[i][1]
+    return ("?", "")
 
 
-def phase_walls(phase_marks, end):
-    """Wall seconds per (phase, pr). A run-level mark ends at the next mark of any kind; a PR's
-    mark ends at that PR's next mark or the next run-level mark, so PR tracks overlap."""
+def phase_walls(phase_marks, end, merged=()):
+    """Wall seconds per (phase, pr), each mark from its time to `mark_stop`."""
     walls = collections.Counter()
-    for i, (ts, (phase, pr)) in enumerate(phase_marks):
-        stop = end
-        for later_ts, (_, later_pr) in phase_marks[i + 1:]:
-            if not pr or not later_pr or later_pr == pr:
-                stop = later_ts
-                break
-        walls[(phase, pr)] += (stop - ts).total_seconds()
+    for i, (ts, key) in enumerate(phase_marks):
+        walls[key] += (mark_stop(phase_marks, i, end, merged) - ts).total_seconds()
     return walls
 
 
@@ -627,7 +670,7 @@ def paused_seconds(first, last, pauses):
     return sum(max(0.0, (min(last, b) - max(first, a)).total_seconds()) for a, b, _ in pauses)
 
 
-def gaps(events, phase_marks, pauses=()):
+def gaps(events, phase_marks, pauses=(), merged=()):
     """Per-phase human-wait and idle seconds from gaps between controller entries.
 
     A usage-limit or API-outage pause is excluded wait, like a human one: the part of a gap
@@ -637,7 +680,7 @@ def gaps(events, phase_marks, pauses=()):
     idle = collections.Counter()
     for prev, cur in zip(events, events[1:]):
         gap = (cur[0] - prev[0]).total_seconds()
-        phase = phase_at(phase_marks, prev[0])
+        phase = phase_at(phase_marks, prev[0], merged)
         paused = paused_seconds(prev[0], cur[0], pauses)
         if cur[2] and gap >= HUMAN_GAP_S:
             human[phase] += gap
@@ -681,6 +724,7 @@ def cmd_report(args):
     done = [m[0] for m in marks if m[1] == "done"]
     end = done[-1] if done else dt.datetime.now(dt.timezone.utc)
     phase_marks = [(ts, (label, pr_of(extra))) for ts, kind, label, extra in marks if kind == "phase"]
+    merged = [(ts, pr_of(extra)) for ts, kind, _, extra in marks if kind == "merged" and pr_of(extra)]
     pr_marked = any(key[1] for _, key in phase_marks)
     task_marks = collections.defaultdict(list)
     for ts, kind, label, agent in marks:
@@ -769,7 +813,7 @@ def cmd_report(args):
         inside = [m for m in controller_msgs if step_start <= m["ts"] <= step_end]
         claimed.update(id(m) for m in inside)
         tokens, models = summarize(inside)
-        phase, pr = phase_at(phase_marks, step_start)
+        phase, pr = phase_at(phase_marks, step_start, merged)
         rows.append(row(base, phase=phase, pr=pr, kind="inline", step=label, agent_type="controller",
                         model=fmt_model(models), depth=0, started_at=iso(step_start),
                         ended_at=iso(step_end), wall_s=round((step_end - step_start).total_seconds()),
@@ -778,13 +822,13 @@ def cmd_report(args):
     controller_by_phase = collections.defaultdict(list)
     for message in controller_msgs:
         if id(message) not in claimed:
-            controller_by_phase[phase_at(phase_marks, message["ts"])].append(message)
+            controller_by_phase[phase_at(phase_marks, message["ts"], merged)].append(message)
     for message in controller_msgs:
-        phase = phase_at(phase_marks, message["ts"])
+        phase = phase_at(phase_marks, message["ts"], merged)
         add_tokens(phase_tokens[phase], message["tokens"])
         phase_msgs[phase] += 1
 
-    human, idle = gaps(controller_events, phase_marks, pauses)
+    human, idle = gaps(controller_events, phase_marks, pauses, merged)
     for key, messages in controller_by_phase.items():
         tokens, models = summarize(messages)
         phase, pr = key
@@ -804,7 +848,7 @@ def cmd_report(args):
             continue
         tokens, models = summarize(messages)
         first, last = messages[0]["ts"], messages[-1]["ts"]
-        key, basis = agent_phase(step, phase_marks, first)
+        key, basis = agent_phase(step, phase_marks, first, merged)
         phase = key[0]
         if basis == "prefix":
             prefix_first[key] = min(prefix_first.get(key, first), first)
@@ -830,7 +874,7 @@ def cmd_report(args):
             notes.append(f"{len(skipped_agents)} agents named no run key and were left out: "
                          + "; ".join(sorted(skipped_agents)))
 
-    walls = phase_walls(phase_marks, end)
+    walls = phase_walls(phase_marks, end, merged)
     seen_phases = []
     for _, key in phase_marks:
         if key not in seen_phases:
@@ -858,7 +902,7 @@ def cmd_report(args):
     if unphased:
         notes.append(f"tokens outside any phase mark: {unphased}")
     inline_fixes = [target for ts, target in controller_edits
-                    if phase_at(phase_marks, ts)[0] == "10" and not is_bookkeeping(target, args.artifacts)]
+                    if phase_at(phase_marks, ts, merged)[0] == "10" and not is_bookkeeping(target, args.artifacts)]
     if inline_fixes:
         files = sorted({pathlib.Path(target).name for target in inline_fixes})
         shown = ", ".join(files[:5]) + (", ..." if len(files) > 5 else "")
@@ -936,11 +980,12 @@ def main():
     sub = parser.add_subparsers(dest="cmd", required=True)
     mark = sub.add_parser("mark")
     mark.add_argument("slug")
-    mark.add_argument("kind", choices=["phase", "start", "end", "done", "task"])
+    mark.add_argument("kind", choices=["phase", "start", "end", "done", "task", "merged"])
     mark.add_argument("label", nargs="?")
     mark.add_argument("--agent")
     mark.add_argument("--at")
-    mark.add_argument("--pr", help="PR index for a phase mark in a multi-PR run (phases 6-11 per PR)")
+    mark.add_argument("--pr", help="PR index for a phase mark in a multi-PR run (phases 6-11 per PR), "
+                                   "or for a merged mark")
     report = sub.add_parser("report")
     report.add_argument("slug")
     report.add_argument("--run-id")

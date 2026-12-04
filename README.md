@@ -134,6 +134,7 @@ tell the pipeline to forget the frontend-design setting for the repo.
 | `rerun-failed` | Reruns flaky jobs and waits until GitHub stops showing the stale failure |
 | `shepherd-marker` | `release <worktree>` removes the `shepherd-wave` claim marker without `rm -r`, so the `Bash(rm -r *)` ask rule never prompts. Allowlist `Bash(~/.claude/bin/shepherd-marker *)` |
 | `verify-diff` | Scoped tsc, lint (oxlint or eslint, from the repo config) and tests for only the files that changed |
+| `wait-npm-release` | Blocks until an npm package version is published, by exact version or by publish time; never reads the `latest` dist-tag, and a failing npm call exits non-zero instead of waiting |
 | `wt-create` | Creates a worktree in the sibling `<repo>-worktrees/` directory and runs the repo-owned setup |
 | `stall-watch` | One watchdog per subagent dispatch, keyed on an unanswered tool call in its transcript |
 | `papercut` | Logs a slowdown with class, minutes and status; `papercut report` groups them |

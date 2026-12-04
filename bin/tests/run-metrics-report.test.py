@@ -366,6 +366,49 @@ class ReportTest(unittest.TestCase):
         out, _ = self.report()
         self.assertNotIn("after the done mark", out)
 
+    def test_a_description_naming_a_pr_takes_that_prs_phase_track_not_the_latest_mark(self):
+        (self.marks / "marks.tsv").write_text(
+            f"{T0}00Z\tphase\t0\n{T0}20Z\tphase\t6\n{T0}25Z\tphase\t8\tpr=3\n{T0}28Z\tphase\t10\tpr=4\n"
+            "2026-10-20T10:01:50Z\tdone\n")
+        agent_dir = self.config / "projects" / "-proj" / "session-1" / "subagents"
+        (agent_dir / "agent-m1.meta.json").write_text(json.dumps(
+            {"description": "PR 3 T14-T16 public-api", "name": "general-purpose", "spawnDepth": 1}))
+        self.add_agent("r4", "PR4 review: correctness", f"{T0}55Z", output=70)
+        self.add_agent("n9", "PR 9 notes", f"{T0}56Z", output=30)
+        self.add_agent("p3", "p8 PR 3 rebase", f"{T0}57Z", output=20)
+        _, all_rows = self.report()
+        agents = {r["step"]: r for r in all_rows if r["kind"] == "agent"}
+        self.assertEqual({k: agents["PR 3 T14-T16 public-api"][k] for k in ("phase", "pr", "phase_basis")},
+                         {"phase": "8", "pr": "3", "phase_basis": "pr"})
+        self.assertEqual({k: agents["PR4 review: correctness"][k] for k in ("phase", "pr", "phase_basis")},
+                         {"phase": "10", "pr": "4", "phase_basis": "pr"})
+        self.assertEqual((agents["PR 9 notes"]["phase"], agents["PR 9 notes"]["pr"],
+                          agents["PR 9 notes"]["phase_basis"]), ("10", "4", "mark"))
+        self.assertEqual((agents["p8 PR 3 rebase"]["pr"], agents["p8 PR 3 rebase"]["phase_basis"]), ("3", "prefix"))
+        phases = {(r["phase"], r["pr"]): r for r in all_rows if r["kind"] == "phase"}
+        self.assertEqual(phases[("8", "3")]["output"], 50 + 20)
+        skeleton = [json.loads(line) for line in (self.marks / "review-runs.skeleton.jsonl").read_text().splitlines()]
+        self.assertIn(("PR4 review: correctness", "4"), [(s["reviewer_id"], s["pr"]) for s in skeleton])
+
+    def test_merged_mark_ends_the_prs_phase_track_and_later_time_goes_to_the_open_one(self):
+        (self.marks / "marks.tsv").write_text(
+            f"{T0}00Z\tphase\t0\n{T0}20Z\tphase\t6\n{T0}30Z\tphase\t10\tpr=1\n{T0}40Z\tphase\t7\tpr=2\n")
+        self.assertEqual(self.mark("merged", "--pr", "2", "--at", "2026-10-20T10:01:00Z").returncode, 0)
+        self.assertEqual(self.last_mark(), ["2026-10-20T10:01:00Z", "merged", "", "pr=2"])
+        with (self.marks / "marks.tsv").open("a") as fh:
+            fh.write("2026-10-20T10:01:50Z\tdone\n")
+        _, all_rows = self.report()
+        phases = {(r["phase"], r["pr"]): r for r in all_rows if r["kind"] == "phase"}
+        self.assertEqual(phases[("7", "2")]["wall_s"], 20)
+        self.assertEqual(phases[("10", "1")]["wall_s"], 80)
+        self.assertEqual(phases[("7", "2")]["human_wait_s"], 0)
+        self.assertEqual(phases[("10", "1")]["human_wait_s"], 35)
+
+    def test_merged_mark_needs_a_pr_and_no_label(self):
+        self.assertNotEqual(self.mark("merged").returncode, 0)
+        self.assertNotEqual(self.mark("merged", "7", "--pr", "2").returncode, 0)
+        self.assertIn("phase or merged", self.mark("start", "p8-gates", "--pr", "2").stderr)
+
     def test_csv_carries_the_new_columns(self):
         csv_path = Path(self.temporary.name) / "step-metrics.csv"
         result = subprocess.run(["python3", str(SCRIPT), "report", self.slug, "--csv", str(csv_path),
