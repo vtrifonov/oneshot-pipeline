@@ -335,6 +335,19 @@ class RollupTest(unittest.TestCase):
         self.assertEqual(local["ledger_conflicts"], ["S1"])
         self.assertIn("ab-1001-widgets: 1 ledger record tried to change a final disposition (S1)", out)
 
+    def test_a_superseded_finding_leaves_the_counts(self):
+        with self.ledger_path().open("a") as fh:
+            # A1 (accepted MAJOR) was wrong: C1 corrects it to rejected; A2 (rejected) was wrong: C2 accepts it.
+            for rec in [
+                {"id": "C1", "severity": "MAJOR", "disposition": "rejected", "supersedes": "A1"},
+                {"id": "C2", "severity": "BLOCKER", "disposition": "accepted", "supersedes": "A2"},
+            ]:
+                fh.write(json.dumps(rec) + "\n")
+        self.rollup()
+        local = {r["run_id"]: r for r in self.table("runs")}["ab-1001-widgets"]
+        self.assertEqual(local["ledger_accepted"], {"BLOCKER": 2, "MAJOR": 1, "MINOR": 1})
+        self.assertEqual(local["ledger_conflicts"], [])
+
     def test_escape_counts_read_rediscovered_by(self):
         with self.ledger_path().open("a") as fh:
             for rec in [

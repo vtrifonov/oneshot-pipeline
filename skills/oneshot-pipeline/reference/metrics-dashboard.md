@@ -86,9 +86,12 @@ After `rollup`, for each of the three files:
    from a prior `get`) with `source: {kind: "file", url: "<blob url>", name: "<file>.json"}` and
    `updated: {at: "<ISO now>", by: "oneshot-pipeline Phase 11 (<run_id>)"}`.
 
-Nothing else changes. The page re-reads the files on its next load. Skip the refresh, and say so in
-the final report, when `rollup-sources.local.json` has no `dashboard` entry or the artifact tools are
-unavailable in the session; the tables are still rebuilt locally.
+Nothing else changes. The page re-reads the files on its next load. Skip the refresh when
+`rollup-sources.local.json` has no `dashboard` entry or the artifact tools are unavailable in the
+session; a tool that the session's or the repository's settings deny counts as unavailable (a
+repository whose settings deny `ArtifactData`, for example). The tables are still rebuilt locally.
+The final report always has one line on the refresh: `dashboard: refreshed` or `dashboard: skipped
+(<reason>)`, so a skipped refresh can be run later from a session that has the tools.
 
 ## Reading the numbers
 

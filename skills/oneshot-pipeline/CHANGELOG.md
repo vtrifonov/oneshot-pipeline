@@ -33,3 +33,26 @@ Source: the retro of a multi-PR run and the "Problems and gaps" notes of its run
 - **e. A later record never flips a disposition.** Before: `ledger_latest` merged every field of every later record, so a closure record turned P3S-1 from duplicate back to accepted. After: once a record sets a final disposition (anything but `unresolved` or `parked`), later records cannot change it or its `duplicate_of`; the rollup keeps the first final one, lists the offending ids as `ledger_conflicts` and prints a `note:`. `unresolved` → decided and Phase 10 `parked` → `fixed` remain normal updates.
 - Tests: `bin/tests/run-metrics-report.test.py` (task-mark matching, mark-time failure, no-transcript warning, prefix join of old marks, PR suffixes, skeleton exclusions) and `bin/tests/metrics-rollup.test.py` (disposition lock and conflicts, `ledger_escapes`, PR suffix sorting and review `pr`).
 - **Why:** the run summary notes and retro proposals 2–6 of a multi-PR retro.
+
+## 2026-12-04 — two-PR run gaps
+
+Source: a two-PR, two-repository run, its Phase 11 notes, and an independent review of the proposed fixes.
+
+### 1. Per-PR phase marks are enforced at dispatch
+
+- **Before:** `reference/phase-6-implement.md` said to mark "per PR" but its example had no `--pr`; nothing checked that a PR's phases were marked at all.
+- **After:** the example carries `--pr <index>` for phases 6–11. `effort-guard` denies a `pN PRk` dispatch for phases 6–11 in a multi-PR run until PR k's latest phase mark is N, and names the `mark` command to run. A refusal inside `mark` was considered and dropped: the run made no un-prefixed mark, it skipped the marks entirely.
+- **Why:** the run never marked PR 2's phases 6, 8 and 10 (`marks.tsv`), so they had no wall time.
+
+### 2. The ledger is written through a validating helper
+
+- **Before:** review-policy.md said a final disposition never changes, and the rollup detected flips after the fact. About one in five run folders with a ledger carried a flip anyway. The remedy, "a new id that names the old one", had no field. Dispositions and statuses were free text (over 200 distinct disposition strings across the ledgers).
+- **After:** `run-metrics.py ledger-append` validates and writes, all or nothing: no change to a final disposition or its `duplicate_of`; dispositions `accepted`/`rejected`/`duplicate`/`unresolved`/`fixed`/`closed_no_change`/`parked`; statuses `open`/`closed`; a duplicate needs `duplicate_of`; `supersedes: <old id>` must name a known id. The rollup leaves superseded ids out of every count. `ledger-check` audits a whole ledger at Phase 11. The new `ledger-guard` hook denies direct writes to `review-ledger.jsonl`. Phase 10 says how to correct an earlier final disposition.
+- **Why:** the run's controller reopened a rejected finding as accepted (status `reopened`, outside the enum); a check the controller must remember to run would repeat that failure. Its ledger also carried `owner-question` as a disposition, which the rollup treated as final.
+
+### 3. Run files and the dashboard line
+
+- **After:** Phase 11 copies `marks.tsv` and `timeline.txt` next to the ledger. The final report always says `dashboard: refreshed` or `dashboard: skipped (<reason>)`, and a tool denied by settings counts as unavailable.
+- **Why:** the run's marks lived only in `/tmp`; its dashboard refresh was skipped because the repository settings deny `ArtifactData`.
+
+- Tests: `bin/tests/run-metrics-ledger.test.py`, `bin/tests/ledger-guard.test.py`, `bin/tests/effort-guard.test.py` (`PrPhaseMarkTest`), `bin/tests/metrics-rollup.test.py` (superseded findings).

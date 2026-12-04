@@ -65,6 +65,9 @@ RECHECK_RE = re.compile(r"re-?check|re-?review")
 LENS_NOISE_RE = re.compile(r"\([^)]*\)|\bpr\s*\d+\w*|\b(spec|plan|code|task|review|pass|lens)\b")
 # Dispositions a later record may still change: an open question, or a parked Phase 10 thread.
 OPEN_DISPOSITIONS = ("unresolved", "parked")
+# What `ledger-append` accepts (review-policy.md § Record value); how a finding was decided goes in `rationale`.
+LEDGER_DISPOSITIONS = ("accepted", "rejected", "duplicate", "unresolved", "fixed", "closed_no_change", "parked")
+LEDGER_STATUSES = ("open", "closed")
 RETRO_PHASE_FACTOR = 2.0
 RETRO_PHASE_FLOOR = {"wall_s": 120, "output": 5000}  # a 20s phase at 2x its 6s median is noise
 RETRO_LENS_PASSES = 5
@@ -391,7 +394,7 @@ def failure_counts(notes):
     return counts
 
 
-def ledger_latest(records, conflicts=None):
+def ledger_latest(records, conflicts=None, keep_superseded=False):
     """Latest state per finding id, MERGED across its records.
 
     A ledger appends partial updates (`{"id": "P5-1", "status": "closed"}`), so the
@@ -401,14 +404,74 @@ def ledger_latest(records, conflicts=None):
     its `duplicate_of`. A closure record that carries a stale disposition (one that
     flipped a duplicate back to accepted in a past run) is ignored for those two fields,
     and its id is appended to `conflicts` when a list is passed.
+
+    A finding that another one names in `supersedes` was decided wrongly and corrected
+    under the new id, so it leaves the result unless `keep_superseded` is set.
     """
+    latest = _merge_ledger(records, conflicts)
+    if keep_superseded:
+        return latest
+    superseded = {rec.get("supersedes") for fid, rec in latest.items() if rec.get("supersedes") not in (None, fid)}
+    return {fid: rec for fid, rec in latest.items() if fid not in superseded}
+
+
+def final_disposition(state):
+    held = (state or {}).get("disposition")
+    return held if held and held not in OPEN_DISPOSITIONS else None
+
+
+def ledger_append_problems(existing, new_records):
+    """Why the new records may not be appended to a ledger holding `existing`; [] when all may.
+
+    Checked in order, so a record sees the new records before it. Each problem starts
+    with the finding id it is about.
+    """
+    problems = []
+    records = [r for r in existing if isinstance(r, dict)]
+    for rec in new_records:
+        fid = rec["id"]
+        state = ledger_latest(records, keep_superseded=True).get(fid)
+        disposition = rec.get("disposition")
+        if disposition is not None and disposition not in LEDGER_DISPOSITIONS:
+            problems.append(f"{fid}: `disposition` is `{disposition}`; use one of {', '.join(LEDGER_DISPOSITIONS)} "
+                            "and say how it was decided in `rationale`")
+        if "status" in rec and rec["status"] not in LEDGER_STATUSES:
+            problems.append(f"{fid}: `status` is `{rec['status']}`; use one of {', '.join(LEDGER_STATUSES)}")
+        held = final_disposition(state)
+        if held and (disposition not in (None, held)
+                     or ("duplicate_of" in rec and rec["duplicate_of"] != state.get("duplicate_of"))):
+            problems.append(
+                f"{fid} already has the final disposition `{held}`, which no later record changes. If it was "
+                f"wrong, append a new finding id with \"supersedes\": \"{fid}\" and the corrected disposition. "
+                f"A record on {fid} carries only status, resolution_ref, verification_ref, caught_later_by, "
+                "rediscovered_by or a corrected severity")
+        merged_disposition = disposition if disposition is not None else (state or {}).get("disposition")
+        target = rec["duplicate_of"] if "duplicate_of" in rec else (state or {}).get("duplicate_of")
+        if merged_disposition == "duplicate" and not target:
+            problems.append(f"{fid}: a duplicate needs `duplicate_of`, the canonical finding id")
+        if target == fid:
+            problems.append(f"{fid}: `duplicate_of` names the finding itself")
+        if "supersedes" in rec:
+            old = rec["supersedes"]
+            known = {r.get("id") for r in records}
+            if old == fid:
+                problems.append(f"{fid}: `supersedes` names the finding itself")
+            elif old not in known:
+                problems.append(f"{fid}: `supersedes` names {old}, which is not in the ledger")
+            if merged_disposition is None:
+                problems.append(f"{fid}: a correction carries its own `disposition`")
+        records.append(rec)
+    return problems
+
+
+def _merge_ledger(records, conflicts):
     latest = {}
     for rec in records:
         if not isinstance(rec, dict) or not rec.get("id"):
             continue
         current = latest.setdefault(rec["id"], {})
-        held = current.get("disposition")
-        if held and held not in OPEN_DISPOSITIONS:
+        held = final_disposition(current)
+        if held:
             changed = rec.get("disposition") not in (None, held) or (
                 "duplicate_of" in rec and rec["duplicate_of"] != current.get("duplicate_of"))
             if changed and conflicts is not None and rec["id"] not in conflicts:

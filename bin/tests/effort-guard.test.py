@@ -77,6 +77,91 @@ class ControllerCheckTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
+class PrPhaseMarkTest(unittest.TestCase):
+    """In a multi-PR run, a `pN PRk` dispatch for phases 6-11 needs PR k's phase N mark first."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        self.env = {**os.environ, "ONESHOT_CONTROLLER_OK_DIR": str(self.root / "ok"),
+                    "ONESHOT_RUN_ROOT": str(self.root / "runs")}
+        self.run_dir = self.root / "runs" / "ab-1"
+        self.run_dir.mkdir(parents=True)
+        self.timeline(2)
+        self.marks("2026-12-03T12:00:00Z\tphase\t0", "2026-12-03T14:00:00Z\tphase\t6\tpr=1",
+                   "2026-12-03T15:00:00Z\tphase\t7\tpr=1", "2026-12-03T15:20:00Z\tphase\t7\tpr=2")
+        self.transcript = self.root / "session.jsonl"
+        self.transcript.write_text(json.dumps({"type": "assistant", "message": {"model": "claude-opus-5-5", "content": [
+            {"type": "tool_use", "name": "Bash",
+             "input": {"command": "python3 ~/.claude/skills/oneshot-pipeline/scripts/run-metrics.py mark ab-1 phase 0"}}
+        ]}, "effort": "medium"}) + "\n")
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def timeline(self, prs):
+        lines = ["approved=request"] + [f"pr-set: {i} org/repo-{i} base=master" for i in range(1, prs + 1)]
+        (self.run_dir / "timeline.txt").write_text("\n".join(lines) + "\n")
+
+    def marks(self, *lines):
+        (self.run_dir / "marks.tsv").write_text("\n".join(lines) + "\n")
+
+    def dispatch(self, description, model="sonnet", effort="medium", prompt="brief"):
+        return run_hook(description, model=model, effort=effort, prompt=prompt, env=self.env,
+                        extra={"transcript_path": str(self.transcript), "session_id": "s-1"})
+
+    def test_a_dispatch_in_the_marked_phase_passes(self):
+        for description in ("p7 PR2 correctness review", "p7 PR1 fix round", "p7 pr2 recheck P7C-1"):
+            with self.subTest(description=description):
+                effort = "high" if "review" in description or "recheck" in description else "medium"
+                result = self.dispatch(description, model="opus" if effort == "high" else "sonnet", effort=effort)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_dispatch_without_its_phase_mark_is_denied_with_the_command(self):
+        result = self.dispatch("p8 PR2 rebase")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("PR 2's latest phase mark is phase 7", result.stderr)
+        self.assertIn("run-metrics.py mark ab-1 phase 8 --pr 2", result.stderr)
+
+    def test_a_pr_with_no_phase_mark_is_denied(self):
+        result = self.dispatch("p6 PR3 T1/4 implementer")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("PR 3 has no phase mark", result.stderr)
+
+    def test_the_latest_mark_by_time_decides(self):
+        self.marks("2026-12-03T16:00:00Z\tphase\t8\tpr=2", "2026-12-03T15:20:00Z\tphase\t7\tpr=2")
+        self.assertEqual(self.dispatch("p8 PR2 rebase").returncode, 0)
+
+    def test_single_pr_runs_and_early_phases_are_not_checked(self):
+        self.assertEqual(self.dispatch("p5 PR2 plan impl-test review", model="opus").returncode, 0)
+        self.timeline(1)
+        self.assertEqual(self.dispatch("p8 PR1 rebase").returncode, 0)
+
+    def test_a_session_that_never_marked_a_run_passes(self):
+        self.transcript.write_text(json.dumps({"type": "user", "message": {"content": "hi"}}) + "\n")
+        self.assertEqual(self.dispatch("p8 PR2 rebase").returncode, 0)
+
+    def test_mark_text_outside_a_bash_call_names_no_run(self):
+        # A file the controller wrote quotes another run's mark command; the run is still ab-1.
+        with self.transcript.open("a") as fh:
+            fh.write(json.dumps({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "name": "Write",
+                 "input": {"file_path": "/tmp/t.py", "content": "run-metrics.py mark other-run phase 0"}}]}}) + "\n")
+            fh.write(json.dumps({"type": "user", "message": {"content": [
+                {"type": "tool_result", "content": "run-metrics.py mark other-run phase 0"}]}}) + "\n")
+        result = self.dispatch("p8 PR2 rebase")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("mark ab-1 phase 8 --pr 2", result.stderr)
+
+    def test_a_run_without_marks_passes(self):
+        (self.run_dir / "marks.tsv").unlink()
+        self.assertEqual(self.dispatch("p8 PR2 rebase").returncode, 0)
+
+    def test_override_lets_a_cross_phase_dispatch_through(self):
+        result = self.dispatch("p8 PR2 rebase", prompt="effort-guard: override PR 2 rebase before its Phase 8\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
 class EffortGuardTest(unittest.TestCase):
     def allowed(self, *args, **kwargs):
         result = run_hook(*args, **kwargs)

@@ -17,8 +17,15 @@ A `p<N>` dispatch is denied when:
   - a Phase 10 wave fixer runs on `fable` without an `Escalated after: <wave and thread>` line
     (the fixer is `opus`; `fable` is the escalation for a reopened or upheld-after-dispute thread).
 
-`effort-guard: override <reason>` in the brief allows a different effort or an unflagged
-opus dispatch; it never excuses a missing `model` or `effort`. Exit 2 denies; stderr says why.
+In a multi-PR run (two or more `pr-set:` lines in /tmp/<slug>/timeline.txt), a dispatch
+for phases 6-11 whose description names a PR (`p8 PR2 rebase`) is denied until PR 2's
+latest phase mark in /tmp/<slug>/marks.tsv is phase 8. The slug is the one in the
+session's latest `run-metrics.py mark <slug>` command; with none, or no run files, the
+check passes.
+
+`effort-guard: override <reason>` in the brief allows a different effort, an unflagged
+opus dispatch or a dispatch outside its PR's marked phase; it never excuses a missing
+`model` or `effort`. Exit 2 denies; stderr says why.
 
 It also checks the controller: the session that dispatches. The matrix runs it on `opus`
 (`medium` recommended), but the pipeline cannot set the session model, and a recommendation
@@ -40,20 +47,29 @@ ESCALATED = re.compile(r"^\s*[-*]?\s*Escalated after:\s*\S", re.M | re.I)
 JUSTIFIED = re.compile(r"^\s*[-*]?\s*(Complexity risk|Escalated after):\s*\S", re.M | re.I)
 
 
+PR_IN_DESCRIPTION = re.compile(r"\bPR(\d{1,2}[a-z]?)\b", re.I)
+MARK_SLUG = re.compile(r"run-metrics\.py mark ([A-Za-z0-9._-]+) ")
+
+
 CONTROLLER_OK_DIR = os.environ.get("ONESHOT_CONTROLLER_OK_DIR", "/tmp/oneshot-controller-ok")
+RUN_ROOT = os.environ.get("ONESHOT_RUN_ROOT", "/tmp")
 TAIL_BYTES = 4 * 1024 * 1024
 HEAVY_EFFORTS = ("xhigh", "max")
 
 
-def controller_state(transcript_path):
-    """(model, effort) of the session's latest main-thread assistant entry; (None, None) if unknown."""
+def transcript_tail(transcript_path):
+    """The last TAIL_BYTES of the session transcript as lines; [] if unreadable."""
     try:
         with open(transcript_path, "rb") as fh:
             fh.seek(0, os.SEEK_END)
             fh.seek(max(0, fh.tell() - TAIL_BYTES))
-            lines = fh.read().decode("utf-8", "replace").splitlines()
+            return fh.read().decode("utf-8", "replace").splitlines()
     except (OSError, TypeError):
-        return None, None
+        return []
+
+
+def controller_state(lines):
+    """(model, effort) of the session's latest main-thread assistant entry; (None, None) if unknown."""
     for line in reversed(lines):
         if '"assistant"' not in line:
             continue
@@ -68,11 +84,11 @@ def controller_state(transcript_path):
     return None, None
 
 
-def check_controller(payload, description):
+def check_controller(payload, description, lines):
     session = str(payload.get("session_id") or "")
     if session and os.path.exists(os.path.join(CONTROLLER_OK_DIR, session)):
         return
-    model, effort = controller_state(payload.get("transcript_path"))
+    model, effort = controller_state(lines)
     problems = []
     if model and "fable" in model:
         problems.append(f"model `{model}`")
@@ -85,6 +101,72 @@ def check_controller(payload, description):
          "PushNotification, then ask the user to run `/model opus` and `/effort medium` and retry this "
          "dispatch. Only if the user explicitly keeps the current setting: record that in timeline.txt and run "
          f"`mkdir -p {CONTROLLER_OK_DIR} && touch {CONTROLLER_OK_DIR}/{session or '<session_id>'}`.")
+
+
+def run_slug(lines):
+    """The run this session marks: the slug of its latest Bash `run-metrics.py mark <slug>` call.
+
+    Only the controller's own Bash calls count; the same text in a file it wrote or read
+    names no run.
+    """
+    for line in reversed(lines):
+        if "run-metrics.py mark" not in line:
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if entry.get("type") != "assistant" or entry.get("isSidechain"):
+            continue
+        content = (entry.get("message") or {}).get("content")
+        calls = [c for c in content if isinstance(c, dict)] if isinstance(content, list) else []
+        for call in reversed(calls):
+            if call.get("type") == "tool_use" and call.get("name") == "Bash":
+                found = MARK_SLUG.findall(str((call.get("input") or {}).get("command") or ""))
+                if found:
+                    return found[-1]
+    return None
+
+
+def latest_pr_phase(marks_text, pr):
+    """The label of PR `pr`'s latest phase mark by time, or None."""
+    latest = None
+    for line in marks_text.splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 4 and parts[1] == "phase" and parts[3] == f"pr={pr}":
+            if latest is None or parts[0] >= latest[0]:
+                latest = (parts[0], parts[2])
+    return latest[1] if latest else None
+
+
+def check_pr_phase_mark(description, phase, prompt, lines):
+    """Multi-PR runs: a `pN PRk` dispatch for phases 6-11 runs inside PR k's phase N mark.
+
+    A two-PR run never marked PR 2's phases 6, 8 and 10, so they had no wall time,
+    although SKILL.md § Multi-PR runs requires `mark <slug> phase N --pr K` on every entry.
+    """
+    pr_match = PR_IN_DESCRIPTION.search(description)
+    if phase < 6 or not pr_match:
+        return
+    pr = pr_match.group(1).lower().lstrip("0") or "0"
+    slug = run_slug(lines)
+    if not slug:
+        return
+    run = os.path.join(RUN_ROOT, slug)
+    try:
+        with open(os.path.join(run, "timeline.txt")) as fh:
+            pr_set = sum(1 for line in fh if line.startswith("pr-set:"))
+        with open(os.path.join(run, "marks.tsv")) as fh:
+            current = latest_pr_phase(fh.read(), pr)
+    except OSError:
+        return
+    if pr_set < 2 or current == str(phase) or OVERRIDE.search(prompt):
+        return
+    where = f"PR {pr}'s latest phase mark is phase {current}" if current else f"PR {pr} has no phase mark"
+    deny(f"'{description}' is Phase {phase} work for PR {pr}, but {where}. Mark the phase first: "
+         f"`python3 <skill-dir>/scripts/run-metrics.py mark {slug} phase {phase} --pr {pr}`, then retry "
+         f"(without it, PR {pr}'s Phase {phase} gets no wall time). If this dispatch belongs to another phase, "
+         "fix its `pN` prefix; `effort-guard: override <reason>` in the brief lets a deliberate one through.")
 
 
 def expected_effort(phase, description, model):
@@ -121,7 +203,8 @@ def main():
     if not match:
         return
     phase = int(match.group(1))
-    check_controller(payload, description)
+    lines = transcript_tail(payload.get("transcript_path"))
+    check_controller(payload, description, lines)
     model = (inp.get("model") or "").lower()
     effort = (inp.get("effort") or "").lower()
     prompt = inp.get("prompt") or ""
@@ -149,6 +232,7 @@ def main():
         deny(f"'{description}' runs on `fable` with no escalation. The wave fixer is `opus`; `fable` is for a "
              "wave holding a thread reopened after an earlier fix, or a disputed finding the reviewer upheld. "
              "Add `Escalated after: <wave and thread>` to the brief, or dispatch on `opus`.")
+    check_pr_phase_mark(description, phase, prompt, lines)
 
 
 if __name__ == "__main__":

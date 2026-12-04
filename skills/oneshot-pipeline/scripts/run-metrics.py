@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Per-phase and per-step time and token metrics for a one-shot run.
 
-Four subcommands (rollup and show live in metrics_rollup.py):
+Six subcommands (rollup and show live in metrics_rollup.py):
 
   mark <slug> phase <N> [--pr K]
                                phase N starts now (0..11). Without --pr it is a run-level
@@ -25,6 +25,12 @@ Four subcommands (rollup and show live in metrics_rollup.py):
 
   report <slug> [--run-id ID] [--mode M] [--lane L] [--csv PATH] [--no-csv]
                 [--artifacts DIR] [--run-key KEY ...]
+  ledger-append <ledger> ['<json>' ...] [--from FILE]
+                               append review-ledger records (one JSON object per argument,
+                               or JSONL from FILE); writes nothing and exits 1 when any
+                               record changes a final disposition or its duplicate_of, or
+                               has a disposition/status outside review-policy.md
+  ledger-check <ledger>        the same rules over a whole ledger, line by line
   rollup [--home DIR] [--papercuts PATH]
                                cross-run tables in <skill-dir>/runs/_rollup/ (runs, steps,
                                reviews); copies newer artifacts from the run directories
@@ -237,6 +243,75 @@ def cmd_mark(args):
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a") as fh:
         fh.write(f"{when}\t{args.kind}\t{args.label or ''}" + (f"\t{agent}" if agent else "") + "\n")
+    return 0
+
+
+def parse_ledger_records(texts):
+    """(records, problems) from JSON texts; a problem names the record's 1-based position."""
+    records, problems = [], []
+    for position, text in enumerate(texts, 1):
+        try:
+            rec = json.loads(text)
+        except ValueError:
+            rec = None
+        if not isinstance(rec, dict):
+            problems.append(f"record {position}: not a JSON object")
+        elif not isinstance(rec.get("id"), str) or not rec["id"].strip():
+            problems.append(f"record {position}: needs a string `id`")
+        else:
+            records.append(rec)
+    return records, problems
+
+
+def cmd_ledger_append(args):
+    texts = list(args.records)
+    if args.source:
+        texts += [line for line in pathlib.Path(args.source).read_text().splitlines() if line.strip()]
+    if not texts:
+        sys.exit("ledger-append needs at least one JSON record, as an argument or with --from FILE")
+    records, problems = parse_ledger_records(texts)
+    path = pathlib.Path(args.ledger)
+    existing = metrics_rollup.read_jsonl(path)
+    if not problems:
+        problems = metrics_rollup.ledger_append_problems(existing, records)
+    if problems:
+        print(f"ledger-append: nothing written to {path}:", file=sys.stderr)
+        for problem in problems:
+            print(f"  - {problem}", file=sys.stderr)
+        return 1
+    path.parent.mkdir(parents=True, exist_ok=True)
+    needs_newline = path.exists() and path.stat().st_size and not path.read_bytes().endswith(b"\n")
+    with path.open("a") as fh:
+        if needs_newline:
+            fh.write("\n")
+        for rec in records:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    print(f"appended {len(records)} record{'s' if len(records) != 1 else ''} to {path}")
+    return 0
+
+
+def cmd_ledger_check(args):
+    path = pathlib.Path(args.ledger)
+    try:
+        lines = path.read_text().splitlines()
+    except OSError as err:
+        sys.exit(f"ledger-check: cannot read {path}: {err}")
+    seen, problems, count = [], [], 0
+    for number, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
+        count += 1
+        parsed, bad = parse_ledger_records([line])
+        problems += [f"line {number}: {p.split(': ', 1)[1]}" for p in bad]
+        for rec in parsed:
+            problems += [f"line {number}: {p}" for p in metrics_rollup.ledger_append_problems(seen, [rec])]
+            seen.append(rec)
+    if problems:
+        print(f"{path}: {count} records, {len(problems)} problem{'s' if len(problems) != 1 else ''}")
+        for problem in problems:
+            print(f"  - {problem}")
+        return 1
+    print(f"{path}: {count} records, no problems")
     return 0
 
 
@@ -876,8 +951,18 @@ def main():
     report.add_argument("--artifacts")
     report.add_argument("--run-key", action="append", default=[],
                         help="keep only agents whose description names one of these (repeatable)")
+    ledger_append = sub.add_parser("ledger-append")
+    ledger_append.add_argument("ledger")
+    ledger_append.add_argument("records", nargs="*", help="one JSON object per argument")
+    ledger_append.add_argument("--from", dest="source", help="a JSONL file of records to append")
+    ledger_check = sub.add_parser("ledger-check")
+    ledger_check.add_argument("ledger")
     metrics_rollup.add_subcommands(sub)
     args = parser.parse_args()
+    if args.cmd == "ledger-append":
+        return cmd_ledger_append(args)
+    if args.cmd == "ledger-check":
+        return cmd_ledger_check(args)
     if args.cmd == "mark":
         return cmd_mark(args)
     if args.cmd == "report":

@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""PreToolUse hook (Write|Edit|MultiEdit|NotebookEdit|Bash): review ledgers change through ledger-append only.
+
+`run-metrics.py ledger-append` refuses a record that changes a final disposition, a
+disposition or status outside the policy, and a duplicate with no canonical id. A
+direct write skips all of that, and review-policy.md alone did not stop it: 38 of 191
+runs with a ledger to 2026-12-03 carry a record that tried to change a final
+disposition (one run reopened a rejected finding as accepted).
+
+Denied: the file tools on any `review-ledger.jsonl`, and shell commands that redirect
+into one (`>`, `>>`, `tee`), edit one in place (`sed -i`, `perl -i`, `sd`) or open one
+for writing from Python. Reads, copies and the helper itself pass. A script that
+writes the ledger from inside a file is not seen; `ledger-check` at Phase 11 audits
+what landed. Exit 2 denies; stderr says what to run instead.
+"""
+import json
+import re
+import sys
+
+LEDGER = r"review-ledger\.jsonl"
+FILE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
+SHELL_WRITES = (
+    re.compile(r">>?\s*[\"']?[^\s\"'|;&<>]*" + LEDGER),
+    re.compile(r"\btee\b[^|;&]*" + LEDGER),
+    re.compile(r"\b(?:g?sed|perl)\b[^|;&]*\s-[A-Za-z]*i[^|;&]*" + LEDGER),
+    re.compile(r"\bsd\b[^|;&]*" + LEDGER),
+    re.compile(r"open\([^)]*" + LEDGER + r"[^)]*[\"'][aw+]"),
+)
+LEDGER_RE = re.compile(LEDGER)
+
+
+def deny(what):
+    print(f"ledger-guard: {what} writes a review ledger directly. Append records with "
+          "`python3 <skill-dir>/scripts/run-metrics.py ledger-append <ledger> '<json>' ...` "
+          "(or `--from <records.jsonl>`): it refuses a record that changes a final disposition. "
+          "A wrong final disposition is corrected by a new finding id with \"supersedes\": \"<old id>\".",
+          file=sys.stderr)
+    sys.exit(2)
+
+
+def main():
+    try:
+        payload = json.load(sys.stdin)
+    except ValueError:
+        return
+    tool = payload.get("tool_name")
+    inp = payload.get("tool_input") or {}
+    if tool in FILE_TOOLS:
+        path = str(inp.get("file_path") or inp.get("notebook_path") or "")
+        if LEDGER_RE.search(path):
+            deny(f"{tool} on {path}")
+        return
+    if tool == "Bash":
+        command = str(inp.get("command") or "")
+        if LEDGER_RE.search(command) and any(p.search(command) for p in SHELL_WRITES):
+            deny("this command")
+
+
+if __name__ == "__main__":
+    main()
