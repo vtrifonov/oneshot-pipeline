@@ -1,5 +1,7 @@
 ### 10. Shepherd + babysit
 
+For stack dependencies, verify readiness from the predecessor up. When a predecessor lands, complete the Phase 9 final-base check for the child before marking it ready. Independent work can continue in parallel. In the existing ledger and timeline, record distinct confirmed defects first found after publication and link any additional fix pushes to the findings they addressed. Deduplicate repeated comments and verify stale ones against the relevant tree before counting them.
+
 When the final PR reaches verified readiness, enter Phase 11 and dispatch bookkeeping in the same turn. Report readiness separately while finalization runs. Apply this transition to both trigger modes and both loops.
 
 The controller owns the loop. A fresh pr-shepherd handles one prepared wave and stops; it never polls CI or waits for more findings. Use native APIs unless the adapter confirms the optional helper protocol.
