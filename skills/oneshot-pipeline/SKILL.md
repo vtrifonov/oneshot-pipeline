@@ -109,6 +109,10 @@ If the user replies "you pick" / "go with your recommendation", or the run is di
 
 **When on.** Phase 1: the design agent applies the skill to the UI parts and writes a `## UI design` section into `design-brief.md` (layout as ASCII wireframes, empty/error/loading states, copy, and new tokens only where the repository has none). **The repository's design system, component library and existing screens are the brief.** The skill's push for distinctive aesthetics only operates where the repository leaves room. Phases 2 and 4 carry that section through as described in `reference/phases-0-5-setup-to-plan.md`. Phase 7 checks the UI tasks against it. Record `frontend_design=on|off|unavailable` with its source in `timeline.txt` and the run summary. The metrics schema does not change.
 
+## Routine-fix pilot
+
+Screen for a routine fix during setup and again when brainstorming settles the design. When the evidence supports it, recommend `routine-fix pilot` with quick inline implementation in the existing options or design approval. The owner can also name it at invocation. Use it after the owner selects or approves it, including after a brainstorm has already run. See [setup through plan](reference/phases-0-5-setup-to-plan.md). An eligible run uses a single brief with a task checklist in place of Phases 2–5. It then uses quick-mode implementation, an independent Phase 7 correctness review, the normal repository gates, Phase 10 and Phase 11. The pilot takes precedence over the ordinary quick-mode spec and plan rules only for eligible runs.
+
 ## Quick mode — the user decides, the controller recommends
 
 Quick mode is on when the invocation names it or the user picks it at the Phase 0 ask. It is a cost/latency choice, never a risk call: the controller may *recommend* it but never *selects* it on its own (except via the explicit "you pick" path above), and never silently drops it once set. It is **orthogonal to the lane** — a run is `lane=full, mode=quick` or `lane=lite, mode=quick` just as readily.
