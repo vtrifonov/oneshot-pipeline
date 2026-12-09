@@ -14,8 +14,10 @@ writes the ledger from inside a file is not seen; `ledger-check` at Phase 11 aud
 what landed. Exit 2 denies; stderr says what to run instead.
 """
 import json
+import os
 import re
 import sys
+import time
 
 LEDGER = r"review-ledger\.jsonl"
 FILE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
@@ -29,7 +31,24 @@ SHELL_WRITES = (
 LEDGER_RE = re.compile(LEDGER)
 
 
+def fired(rule):
+    """Append one firing record, so a guard that has stopped firing can be retired on evidence.
+
+    Never changes the denial; GUARD_FIRE_LOG overrides the path.
+    """
+    try:
+        path = os.environ.get("GUARD_FIRE_LOG") or os.path.expanduser("~/.claude/guard-firings.jsonl")
+        if os.path.islink(path):
+            return
+        record = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "guard": "ledger-guard", "rule": rule}
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "a") as f:
+            f.write(json.dumps(record) + "\n")
+    except OSError:
+        pass
+
+
 def deny(what):
+    fired("direct ledger write")
     print(f"ledger-guard: {what} writes a review ledger directly. Append records with "
           "`python3 <skill-dir>/scripts/run-metrics.py ledger-append <ledger> '<json>' ...` "
           "(or `--from <records.jsonl>`): it refuses a record that changes a final disposition. "

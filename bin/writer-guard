@@ -85,7 +85,24 @@ def agents(session_dir):
     return out
 
 
-def deny(msg):
+def fired(rule):
+    """Append one firing record, so a guard that has stopped firing can be retired on evidence.
+
+    Never changes the denial; GUARD_FIRE_LOG overrides the path.
+    """
+    try:
+        path = os.environ.get("GUARD_FIRE_LOG") or os.path.expanduser("~/.claude/guard-firings.jsonl")
+        if os.path.islink(path):
+            return
+        record = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "guard": "writer-guard", "rule": rule}
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "a") as f:
+            f.write(json.dumps(record) + "\n")
+    except OSError:
+        pass
+
+
+def deny(rule, msg):
+    fired(rule)
     print(f"writer-guard: {msg}", file=sys.stderr)
     sys.exit(2)
 
@@ -112,7 +129,7 @@ def main():
         for a in agents(session_dir):
             clash = wanted & a["paths"]
             if clash and not a["finished"] and not a["stale"]:
-                deny(f"{a['name']} is still running and owns {', '.join(sorted(clash))}. "
+                deny("second writer on a claimed file", f"{a['name']} is still running and owns {', '.join(sorted(clash))}. "
                      "Append `pending-change: <file> <one line>` to the run's timeline and dispatch the "
                      "follow-up after its report. If it was TaskStopped or is stuck on an unanswered prompt, "
                      "add the line `writer-guard: takeover` to the new brief.")
@@ -124,7 +141,7 @@ def main():
             return
         for a in agents(session_dir):
             if to in a["names"] and a["paths"]:
-                deny(f"{a['name']} owns {', '.join(sorted(a['paths']))}; a message can land after its turn ends "
+                deny("message to a file owner", f"{a['name']} owns {', '.join(sorted(a['paths']))}; a message can land after its turn ends "
                      "and resume it as a writer beside a newer owner. Hold the change: append "
                      "`pending-change: <file> <one line>` to the run's timeline. Dispatch a fresh agent with the "
                      "full brief after the owner reports. To ask a running design agent a question whose answer "

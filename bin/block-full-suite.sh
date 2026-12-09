@@ -106,6 +106,18 @@ if ! is_subagent && printf '%s' "$CMD" | grep -qE '(^|[[:space:];&|])ALLOW_FULL_
     exit 0
 fi
 
+# Firing log: one JSONL record per denial, so a guard that has stopped firing can be found
+# and retired on evidence. Never changes or delays the denial; GUARD_FIRE_LOG overrides the path.
+fired() { # fired <rule text> <subagent: true|false>
+    local log=${GUARD_FIRE_LOG:-$HOME/.claude/guard-firings.jsonl} rule=${1%%[(:]*}
+    rule=${rule%"${rule##*[![:space:]]}"}
+    [ -L "$log" ] && return 0
+    ( umask 077; jq -nc --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg guard block-full-suite --arg rule "${rule:0:60}" \
+        --argjson subagent "$2" '{at: $at, guard: $guard, rule: $rule, subagent: $subagent}' >>"$log" ) 2>/dev/null
+    return 0
+}
+if is_subagent; then fired "$REASON" true; else fired "$REASON" false; fi
+
 cat >&2 <<EOF
 Blocked in opted-in repository: $REASON.
 CI runs the full unit, browser, type, integration and build gates on every push and is the

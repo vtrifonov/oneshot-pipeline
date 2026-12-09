@@ -254,6 +254,12 @@ Installing the files doesn't turn them on: registration, the `rm` ask-rule narro
 controller-only `ALLOW_FULL_SUITE=1` override are covered in
 [`reference/distribution.md`](skills/oneshot-pipeline/reference/distribution.md).
 
+Each hook, and `ledger-guard`, appends one JSONL record per denial (`at`, `guard`, `rule`, and
+`subagent` for the Bash hooks) to `~/.claude/guard-firings.jsonl`, or to the path in
+`GUARD_FIRE_LOG`. Use it to decide which rules still earn their place: a guard that never appears
+has stopped firing. Count firings per rule with
+`jq -r '[.guard, .rule] | @tsv' ~/.claude/guard-firings.jsonl | sort | uniq -c | sort -rn`.
+
 </details>
 
 <details>

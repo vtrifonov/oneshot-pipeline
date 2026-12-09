@@ -1,11 +1,15 @@
 """ledger-guard: review ledgers are written through run-metrics.py ledger-append only."""
 import json
+import os
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
+from unittest import mock
 
 BIN = Path(__file__).resolve().parents[1]
 LEDGER = "/Users/me/work/superpowers-docs/AB-1/reviews/review-ledger.jsonl"
+os.environ["GUARD_FIRE_LOG"] = os.devnull  # denials in these tests never reach the real firing log
 
 
 def run_hook(tool, **tool_input):
@@ -63,6 +67,16 @@ class LedgerGuardTest(unittest.TestCase):
         result = subprocess.run(["python3", str(BIN / "ledger-guard")], input="not json", text=True,
                                 capture_output=True)
         self.assertAllowed(result)
+
+    def test_a_denial_is_recorded_in_the_firing_log(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "firings.jsonl"
+            with mock.patch.dict(os.environ, {"GUARD_FIRE_LOG": str(log)}):
+                self.assertDenied(run_hook("Write", file_path=LEDGER, content="{}\n"))
+                self.assertAllowed(run_hook("Write", file_path="/tmp/ab-1/notes.md", content="x"))
+            (row,) = [json.loads(line) for line in log.read_text().splitlines()]
+        self.assertEqual((row["guard"], row["rule"]), ("ledger-guard", "direct ledger write"))
+        self.assertRegex(row["at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
 
 
 if __name__ == "__main__":

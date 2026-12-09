@@ -3,9 +3,11 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 
 BIN = Path(__file__).resolve().parents[1]
+os.environ["GUARD_FIRE_LOG"] = os.devnull  # denials in these tests never reach the real firing log
 
 
 def run_hook(script, command, agent=None, cwd="/Users/x/work/repo"):
@@ -170,6 +172,69 @@ class SdGuardTest(unittest.TestCase):
         self.assertEqual(run_hook(self.S, r"sd 'a\{' 'b' f -F").returncode, 0)
         self.assertEqual(run_hook(self.S, r"grep -F x f | sd 'a\(' 'b' f").returncode, 2)
         self.assertEqual(run_hook(self.S, "FOO=1 sd -F 'a' 'b' f", agent="a1").returncode, 2)
+
+
+class FiringLogTest(unittest.TestCase):
+    """Each denial appends one record to GUARD_FIRE_LOG; an allowed call appends nothing."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.log = Path(self.tmp.name) / "firings.jsonl"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def fire(self, script, command, agent=None, cwd="/Users/x/work/repo", log=None):
+        payload = {"cwd": cwd, "tool_name": "Bash", "tool_input": {"command": command}}
+        if agent:
+            payload["agent_id"] = agent
+        env = {**os.environ, "GUARD_FIRE_LOG": str(log or self.log)}
+        return subprocess.run(["bash", str(BIN / script)], input=json.dumps(payload), text=True,
+                              capture_output=True, env=env).returncode
+
+    def rows(self):
+        return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
+
+    def test_subagent_guard_denial_is_recorded(self):
+        self.assertEqual(self.fire("subagent-guard.sh", "cat <<EOF\nx\nEOF", agent="a1"), 2)
+        (row,) = self.rows()
+        self.assertEqual(row["guard"], "subagent-guard")
+        self.assertEqual(row["rule"], "No multi-line bash or heredocs in subagents")
+        self.assertIs(row["subagent"], True)
+        self.assertRegex(row["at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+
+    def test_rule_leaves_out_the_offending_operand(self):
+        self.assertEqual(self.fire("subagent-guard.sh", "rm -rf build", agent="a1"), 2)
+        self.assertEqual(self.rows()[0]["rule"], "Recursive deletes prompt even in scratch")
+
+    def test_allowed_call_records_nothing(self):
+        self.assertEqual(self.fire("subagent-guard.sh", "ls", agent="a1"), 0)
+        self.assertEqual(self.fire("sd-guard.sh", "sd -F -- 'old' 'new' f"), 0)
+        self.assertEqual(self.rows(), [])
+
+    def test_sd_guard_denial_in_the_main_session_is_recorded(self):
+        self.assertEqual(self.fire("sd-guard.sh", "sd 'x' '${id}' f"), 2)
+        (row,) = self.rows()
+        self.assertEqual(row["guard"], "sd-guard")
+        self.assertIs(row["subagent"], False)
+
+    def test_block_full_suite_denial_is_recorded(self):
+        repo = Path(self.tmp.name) / "repo"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        (repo / ".scoped-verification").write_text("")
+        self.assertEqual(self.fire("block-full-suite.sh", "npm test", cwd=str(repo)), 2)
+        (row,) = self.rows()
+        self.assertEqual((row["guard"], row["rule"]), ("block-full-suite", "full test suite"))
+
+    def test_a_symlinked_or_unwritable_log_never_changes_the_denial(self):
+        target = Path(self.tmp.name) / "target"
+        target.write_text("")
+        link = Path(self.tmp.name) / "link.jsonl"
+        link.symlink_to(target)
+        self.assertEqual(self.fire("subagent-guard.sh", "rm -rf build", agent="a1", log=link), 2)
+        self.assertEqual(target.read_text(), "")
+        self.assertEqual(self.fire("subagent-guard.sh", "rm -rf build", agent="a1", log="/nonexistent/dir/x.jsonl"), 2)
 
 
 if __name__ == "__main__":

@@ -19,7 +19,19 @@ AGENT_ID=$(printf '%s' "$INPUT" | jq -r '.agent_id // empty' 2>/dev/null)
 
 set -f  # never glob-expand operands in the hook's own cwd
 
-deny() { printf '%s\n' "$1" >&2; exit 2; }
+# Firing log: one JSONL record per denial, so a guard that has stopped firing can be found
+# and retired on evidence. Never changes or delays the denial; GUARD_FIRE_LOG overrides the path.
+# The rule is the message up to its first ( or :, which leaves out the offending operand.
+fired() { # fired <rule text> <subagent: true|false>
+    local log=${GUARD_FIRE_LOG:-$HOME/.claude/guard-firings.jsonl} rule=${1%%[(:]*}
+    rule=${rule%"${rule##*[![:space:]]}"}
+    [ -L "$log" ] && return 0
+    ( umask 077; jq -nc --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg guard subagent-guard --arg rule "${rule:0:60}" \
+        --argjson subagent "$2" '{at: $at, guard: $guard, rule: $rule, subagent: $subagent}' >>"$log" ) 2>/dev/null
+    return 0
+}
+
+deny() { fired "$1" true; printf '%s\n' "$1" >&2; exit 2; }
 
 # A background command never wakes a subagent when it finishes: the agent idles
 # "waiting for the notification" until the controller nudges it (three stalls

@@ -5,8 +5,10 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 BIN = Path(__file__).resolve().parents[1]
+os.environ["GUARD_FIRE_LOG"] = os.devnull  # denials in these tests never reach the real firing log
 
 
 def run_hook(description, model=None, effort=None, prompt="brief", tool="Agent", extra=None, env=None):
@@ -235,6 +237,17 @@ class EffortGuardTest(unittest.TestCase):
 
     def test_missing_model_is_denied(self):
         self.denied(r"passes no `model`", "p9 PR1 body writer", effort="medium")
+
+    def test_denials_are_recorded_in_the_firing_log(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "firings.jsonl"
+            with mock.patch.dict(os.environ, {"GUARD_FIRE_LOG": str(log)}):
+                self.denied(r"passes no `model`", "p9 PR1 body writer", effort="medium")
+                self.denied(r"model matrix says", "p3 spec-security review", model="opus", effort="low")
+                self.allowed("Recon supplier request forms")
+            rows = [json.loads(line) for line in log.read_text().splitlines()]
+        self.assertEqual([(r["guard"], r["rule"]) for r in rows],
+                         [("effort-guard", "missing model"), ("effort-guard", "effort differs from the matrix")])
 
     def test_missing_effort_is_denied_and_names_the_value(self):
         self.denied(r"Pass `effort: medium`", "p3 spec-security review", model="opus")

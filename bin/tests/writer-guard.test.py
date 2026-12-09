@@ -6,9 +6,11 @@ import subprocess
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 BIN = Path(__file__).resolve().parents[1]
 SPEC = "/w/docs/spec.md"
+os.environ["GUARD_FIRE_LOG"] = os.devnull  # denials in these tests never reach the real firing log
 
 
 def row(role, content, stop=None):
@@ -118,6 +120,17 @@ class WriterGuardTest(unittest.TestCase):
         payload = {"tool_name": "Agent", "transcript_path": "/nonexistent/x.jsonl", "tool_input": {"prompt": self.brief()}}
         r = subprocess.run(["python3", str(BIN / "writer-guard")], input=json.dumps(payload), text=True, capture_output=True)
         self.assertEqual(r.returncode, 0)
+
+    def test_denials_are_recorded_in_the_firing_log(self):
+        log = Path(self.tmp.name) / "firings.jsonl"
+        self.running_owner()
+        with mock.patch.dict(os.environ, {"GUARD_FIRE_LOG": str(log)}):
+            self.assertEqual(self.run_hook("Agent", {"prompt": self.brief()}).returncode, 2)
+            self.assertEqual(self.run_hook("SendMessage", {"to": "spec-1", "message": "also add X"}).returncode, 2)
+            self.assertEqual(self.run_hook("Agent", {"prompt": "Sole writer: /w/docs/plan.md"}).returncode, 0)
+        rows = [json.loads(line) for line in log.read_text().splitlines()]
+        self.assertEqual([(r["guard"], r["rule"]) for r in rows],
+                         [("writer-guard", "second writer on a claimed file"), ("writer-guard", "message to a file owner")])
 
 
 if __name__ == "__main__":

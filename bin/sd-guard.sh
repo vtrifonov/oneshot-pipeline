@@ -11,7 +11,21 @@ CMD=$(printf '%s' "$INPUT" | jq -r '.tool_input.command // empty' 2>/dev/null)
 [ -z "$CMD" ] && exit 0
 AGENT_ID=$(printf '%s' "$INPUT" | jq -r '.agent_id // empty' 2>/dev/null)
 
-deny() { printf '%s\n' "$1" >&2; exit 2; }
+# Firing log: one JSONL record per denial, so a guard that has stopped firing can be found
+# and retired on evidence. Never changes or delays the denial; GUARD_FIRE_LOG overrides the path.
+fired() { # fired <rule text> <subagent: true|false>
+    local log=${GUARD_FIRE_LOG:-$HOME/.claude/guard-firings.jsonl} rule=${1%%[(:]*}
+    rule=${rule%"${rule##*[![:space:]]}"}
+    [ -L "$log" ] && return 0
+    ( umask 077; jq -nc --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg guard sd-guard --arg rule "${rule:0:60}" \
+        --argjson subagent "$2" '{at: $at, guard: $guard, rule: $rule, subagent: $subagent}' >>"$log" ) 2>/dev/null
+    return 0
+}
+
+deny() {
+    if [ -n "$AGENT_ID" ]; then fired "$1" true; else fired "$1" false; fi
+    printf '%s\n' "$1" >&2; exit 2
+}
 
 # shellcheck disable=SC2016  # the literal text '${' is the thing being matched
 check_sd_segment() {

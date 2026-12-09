@@ -45,6 +45,7 @@ import json
 import os
 import re
 import sys
+import time
 
 PHASE = re.compile(r"^\s*p(\d{1,2})(?!\w)", re.I)
 OVERRIDE = re.compile(r"^\s*[-*]?\s*effort-guard:\s*override\s+\S", re.M | re.I)
@@ -101,7 +102,7 @@ def check_controller(payload, description, lines):
         problems.append(f"effort `{effort}`")
     if not problems:
         return
-    deny(f"'{description}' is dispatched from a controller session on {' and '.join(problems)}. The model "
+    deny("controller model or effort", f"'{description}' is dispatched from a controller session on {' and '.join(problems)}. The model "
          "matrix runs the controller on `opus` (`medium` recommended); the pipeline cannot switch it. Send a "
          "PushNotification, then ask the user to run `/model opus` and `/effort medium` and retry this "
          "dispatch. Only if the user explicitly keeps the current setting: record that in timeline.txt and run "
@@ -151,7 +152,7 @@ def check_unprefixed(description, prompt, lines):
     slug = run_in_progress(lines)
     if not slug or OVERRIDE.search(prompt):
         return
-    deny(f"pipeline run active ({slug}, no `done` mark): '{description}' has no phase prefix. Prefix the "
+    deny("unprefixed dispatch during a run", f"pipeline run active ({slug}, no `done` mark): '{description}' has no phase prefix. Prefix the "
          "description with p<N> [PR<k>] (`p8 PR3 correctness review`); dispatch names drive phase metrics "
          "and the model matrix. A dispatch that is not run work carries `effort-guard: override <reason>` "
          "in the brief.")
@@ -192,7 +193,7 @@ def check_pr_phase_mark(description, phase, prompt, lines):
     if pr_set < 2 or current == str(phase) or OVERRIDE.search(prompt):
         return
     where = f"PR {pr}'s latest phase mark is phase {current}" if current else f"PR {pr} has no phase mark"
-    deny(f"'{description}' is Phase {phase} work for PR {pr}, but {where}. Mark the phase first: "
+    deny("dispatch outside its marked phase", f"'{description}' is Phase {phase} work for PR {pr}, but {where}. Mark the phase first: "
          f"`python3 <skill-dir>/scripts/run-metrics.py mark {slug} phase {phase} --pr {pr}`, then retry "
          f"(without it, PR {pr}'s Phase {phase} gets no wall time). If this dispatch belongs to another phase, "
          "fix its `pN` prefix; `effort-guard: override <reason>` in the brief lets a deliberate one through.")
@@ -214,7 +215,24 @@ def expected_effort(phase, description, model):
     return "medium"
 
 
-def deny(msg):
+def fired(rule):
+    """Append one firing record, so a guard that has stopped firing can be retired on evidence.
+
+    Never changes the denial; GUARD_FIRE_LOG overrides the path.
+    """
+    try:
+        path = os.environ.get("GUARD_FIRE_LOG") or os.path.expanduser("~/.claude/guard-firings.jsonl")
+        if os.path.islink(path):
+            return
+        record = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "guard": "effort-guard", "rule": rule}
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "a") as f:
+            f.write(json.dumps(record) + "\n")
+    except OSError:
+        pass
+
+
+def deny(rule, msg):
+    fired(rule)
     print(f"effort-guard: {msg}", file=sys.stderr)
     sys.exit(2)
 
@@ -240,26 +258,26 @@ def main():
     prompt = inp.get("prompt") or ""
 
     if not model:
-        deny(f"'{description}' passes no `model`, so it would run on the session model. Pass the "
+        deny("missing model", f"'{description}' passes no `model`, so it would run on the session model. Pass the "
              "model-matrix alias for this role (SKILL.md § Model matrix); a role with no row gets a row first.")
     want = expected_effort(phase, description, model)
     if not effort:
-        deny(f"'{description}' passes no `effort`, so it would run at the session's level. "
+        deny("missing effort", f"'{description}' passes no `effort`, so it would run at the session's level. "
              f"Pass `effort: {want}` (the model-matrix value for this role).")
     override = bool(OVERRIDE.search(prompt))
     if effort != want and not override:
-        deny(f"'{description}' asks for `effort: {effort}`; the model matrix says `{want}` for this role. "
+        deny("effort differs from the matrix", f"'{description}' asks for `effort: {effort}`; the model matrix says `{want}` for this role. "
              f"Dispatch with `effort: {want}`, or add the line `effort-guard: override <reason>` to the brief "
              "when the change is deliberate (it is then measured in the step metrics).")
     d = description.lower()
     scoped_code_task = (phase == 6 and re.search(r"implementer|review", d)) or (phase in (7, 8) and "fix" in d)
     if scoped_code_task and model == "opus" and not JUSTIFIED.search(prompt) and not override:
-        deny(f"'{description}' runs on `opus` with no named risk. Add `Complexity risk: <one line>` copied from "
+        deny("opus without a named risk", f"'{description}' runs on `opus` with no named risk. Add `Complexity risk: <one line>` copied from "
              "the plan's flag, or `Escalated after: <the failed sonnet attempt>`; an unjustified flag "
              "stays on `sonnet`.")
     wave_fixer = phase == 10 and want == "high"
     if wave_fixer and model == "fable" and not ESCALATED.search(prompt) and not override:
-        deny(f"'{description}' runs on `fable` with no escalation. The wave fixer is `opus`; `fable` is for a "
+        deny("fable fixer without an escalation", f"'{description}' runs on `fable` with no escalation. The wave fixer is `opus`; `fable` is for a "
              "wave holding a thread reopened after an earlier fix, or a disputed finding the reviewer upheld. "
              "Add `Escalated after: <wave and thread>` to the brief, or dispatch on `opus`.")
     check_pr_phase_mark(description, phase, prompt, lines)
