@@ -79,6 +79,20 @@ class WriterGuardTest(unittest.TestCase):
         self.finished_owner()
         self.assertEqual(self.run_hook("Agent", {"prompt": self.brief()}).returncode, 0)
 
+    def test_dispatch_after_owner_handed_back_allowed(self):
+        # Subagents end with a SubagentHandback tool call (stop_reason tool_use), not end_turn.
+        handback = [{"type": "tool_use", "id": "t9", "name": "SubagentHandback", "input": {}}]
+        self.agent("a1", "spec-1", [row("user", self.brief()), row("assistant", handback, "tool_use"),
+                                    row("user", tool_result())])
+        self.assertEqual(self.run_hook("Agent", {"prompt": self.brief()}).returncode, 0)
+
+    def test_owner_resumed_after_handback_counts_as_running(self):
+        handback = [{"type": "tool_use", "id": "t9", "name": "SubagentHandback", "input": {}}]
+        self.agent("a1", "spec-1", [row("user", self.brief()), row("assistant", handback, "tool_use"),
+                                    row("user", tool_result()),
+                                    row("user", "<teammate-message>add the burn-rate section</teammate-message>")])
+        self.assertEqual(self.run_hook("Agent", {"prompt": self.brief()}).returncode, 2)
+
     def test_owner_resumed_by_message_counts_as_running(self):
         self.finished_owner(then=[row("user", "<teammate-message>add the burn-rate section</teammate-message>")])
         self.assertEqual(self.run_hook("Agent", {"prompt": self.brief()}).returncode, 2)

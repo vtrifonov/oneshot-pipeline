@@ -14,7 +14,7 @@ running, or resumed a finished owner with SendMessage after a fresh agent took o
                agent's answer is needed now); `writer-guard: resume` too (the agent
                died on an API/auth error).
 
-Live = its last assistant turn did not end, or a message arrived after it ended,
+Live = its last assistant turn did not end (end_turn or a SubagentHandback call), or a message arrived after it ended,
 and the transcript moved in the last STALE_S seconds. Exit 2 denies; stderr says why.
 """
 import glob
@@ -59,7 +59,12 @@ def read_agent(path):
                 if not (isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content)):
                     finished = False
             elif role == "assistant" and row.get("timestamp"):
-                finished = msg.get("stop_reason") == "end_turn"
+                # Subagents end with a SubagentHandback tool call, so stop_reason is tool_use, not end_turn.
+                content = msg.get("content")
+                handback = isinstance(content, list) and any(
+                    isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") == "SubagentHandback"
+                    for b in content)
+                finished = msg.get("stop_reason") == "end_turn" or handback
     return claims(first), finished
 
 
