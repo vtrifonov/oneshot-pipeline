@@ -91,3 +91,20 @@ Source: the retro of a four-PR run, an evidence audit of its proposals and a pro
 - **Why:** one run's controller spent 100M tokens (20% of the run) polling over 13 hours and hit a usage limit.
 
 - Tests: `bin/tests/effort-guard.test.py` (`UnprefixedDispatchTest`), `bin/tests/wait-npm-release.test.py` (stub `npm`), `bin/tests/run-metrics-report.test.py` (PR-named credit, merged mark), `bin/tests/run-metrics-ledger.test.py` (`question` severity).
+
+## 2026-12-22 — prompt audit
+
+### 1. Dependent PRs open ready for review
+
+- **Before:** a PR with a `merged` or `deployed` gate opened as a draft and was marked ready once the gate held.
+- **After:** it opens ready for review after the Phase 9 publication check. The gate governs merge readiness only: until it holds, the PR body names the predecessor and the PR is never reported as merge-ready. A `published` gate still blocks the push.
+- **Why:** the owner's standing rule is that stacked PRs are never drafts.
+
+### 2. Setup names the brainstorm option
+
+- **Before:** the step summary listed mode, model set and frontend design as the options to ask for, and left out brainstorm.
+- **After:** it lists all of them, matching the Run options section.
+
+### 3. Incident details removed from rules
+
+- **After:** rules in `SKILL.md` and `agents/pr-shepherd.md` keep their instruction and reason, without the story of the run that prompted them. The evidence stays in this file.
