@@ -13,8 +13,18 @@
 # timeout, env, command, nohup, xargs, ...) are stripped before matching.
 # Fails open: no command, no agent_id, or unparsable input → exit 0.
 
-INPUT=$(cat)
-AGENT_ID=$(printf '%s' "$INPUT" | jq -r '.agent_id // empty' 2>/dev/null)
+# This runs before every Bash call in every session, so the main session leaves without
+# starting a program, and a subagent call starts two (jq, perl) however long the command is.
+IFS= read -r -d '' INPUT
+case "$INPUT" in *agent_id*) ;; *) exit 0 ;; esac
+SEP=$'\x1f'
+FIELDS=$(jq -r '[(.agent_id? // ""), (.tool_input.run_in_background? // false), (.session_id? // ""),
+    (.tool_name? // ""), (.tool_input.timeout? // 0)] as $head
+    | ($head | map(tostring | gsub("\u001f"; ""))) + [(.tool_input.command? // "") | tostring] | join("\u001f")' \
+    <<< "$INPUT" 2>/dev/null)
+[ -z "$FIELDS" ] && exit 0
+IFS=$SEP read -r -d '' AGENT_ID BACKGROUND SESSION_ID TOOL TIMEOUT CMD <<< "$FIELDS"
+CMD=${CMD%$'\n'}
 [ -z "$AGENT_ID" ] && exit 0
 
 set -f  # never glob-expand operands in the hook's own cwd
@@ -38,17 +48,12 @@ deny() { fired "$1" true; printf '%s\n' "$1" >&2; exit 2; }
 # on make compile / make update-contract in one run). Same for a pgrep wait-loop.
 # Checked before the command: a Monitor can carry a ws source and no command.
 # Register this hook for the Monitor tool too, or Monitor calls never reach it.
-BACKGROUND=$(printf '%s' "$INPUT" | jq -r '.tool_input.run_in_background // false' 2>/dev/null)
-SESSION_ID=$(printf '%s' "$INPUT" | jq -r '.session_id // empty' 2>/dev/null)
-TOOL=$(printf '%s' "$INPUT" | jq -r '.tool_name // empty' 2>/dev/null)
 if [ "$BACKGROUND" = "true" ] || [ "$TOOL" = "Monitor" ]; then
     deny "Run commands in the FOREGROUND in subagents (set the Bash timeout up to 600000): a background run never wakes you when it ends, so you stall until the controller notices. If it needs longer than 10 minutes, narrow it or report to the controller."
 fi
-CMD=$(printf '%s' "$INPUT" | jq -r '.tool_input.command // empty' 2>/dev/null)
 [ -z "$CMD" ] && exit 0
 # The harness also auto-backgrounds a call that outlives the default 120 s timeout,
 # with the same stall. Slow make targets must carry an explicit long timeout.
-TIMEOUT=$(printf '%s' "$INPUT" | jq -r '.tool_input.timeout // 0' 2>/dev/null)
 case "$CMD" in
     *"make "*compile*|*"make "*lint*|*"make "*unit-tests*|*"make "*install*|*"make "*update-contract*)
         if [ "${TIMEOUT%%.*}" -lt 300000 ] 2>/dev/null; then
@@ -69,7 +74,8 @@ esac
 # so `rg "rm -rf"` is text, not a command, while quoted operands keep their path.
 # One left-to-right pass over both quote styles, so an apostrophe inside "…" (or a
 # double quote inside '…') cannot unpair the other style and hide a later command.
-STRIPPED=$(printf '%s' "$CMD" | perl -pe 's/"([^"]*)"|\x27([^\x27]*)\x27/ defined $1 ? "\"" . ($1 =~ s{[;|&\s\$()`{}\x27]}{_}gr) . "\"" : "\x27" . ($2 =~ s{[;|&\s\$()`{}"]}{_}gr) . "\x27" /ge')
+# shellcheck disable=SC2016  # perl code, not shell expansions
+QUOTED_TEXT='s/"([^"]*)"|\x27([^\x27]*)\x27/ defined $1 ? "\"" . ($1 =~ s{[;|&\s\$()`{}\x27]}{_}gr) . "\"" : "\x27" . ($2 =~ s{[;|&\s\$()`{}"]}{_}gr) . "\x27" /ge'
 
 scratch_path() { # 0 when the operand is under a scratch root
     case "$1" in
@@ -81,46 +87,55 @@ scratch_path() { # 0 when the operand is under a scratch root
     return 1
 }
 
-unquote() { printf '%s' "$1" | tr -d "'\""; }
+unquote() { tok=${tok//\'/}; tok=${tok//\"/}; } # strips both quote characters from $tok
 
-strip_wrappers() { # env assignments, ctx-wire run, timeout N, command, exec, env, nohup, time, nice, sudo, xargs, leading { or !
-    local seg="$1" prev=""
+# Prefix patterns, tried in this order until the segment stops changing.
+RE_SPACE='^[[:space:]]+'
+RE_BRACE='^[{!][[:space:]]+'
+RE_ASSIGN='^[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+'
+RE_CTXWIRE='^ctx-wire[[:space:]]+run[[:space:]]+'
+RE_WRAPPER='^(time|nice|sudo|command|exec|nohup|env)[[:space:]]+'
+RE_TIMEOUT='^timeout([[:space:]]+-[^[:space:]]+)*[[:space:]]+[0-9]+[smhd]?[[:space:]]+'
+RE_XARGS='^xargs([[:space:]]+-[^[:space:]]+)*[[:space:]]+'
+RE_PATHED='^(\\|/[^[:space:]]*/)(rm|rmdir|unlink|find|git|python[0-9.]*|node|perl|bash|sh|zsh)([[:space:]]|$)'
+RE_GIT_PAIR='^git[[:space:]]+(-C|-c)[[:space:]]+[^[:space:]]+[[:space:]]+'
+RE_GIT_FLAG='^git[[:space:]]+(--git-dir=[^[:space:]]+|--work-tree=[^[:space:]]+|--no-pager|-P)[[:space:]]+'
+RE_INLINE_CODE='^(python[0-9.]*([[:space:]]+-[A-Za-z]+)*[[:space:]]+-c|node[[:space:]]+-[ep]|perl[[:space:]]+-[a-zA-Z]*e|(bash|sh|zsh)([[:space:]]+-[A-Za-z]+)*[[:space:]]+-c)([[:space:]]|$)'
+
+drop_prefix() { [[ $seg =~ $1 ]] && seg=${seg:${#BASH_REMATCH[0]}}; } # edits $seg in place
+
+strip_wrappers() { # edits $seg: env assignments, ctx-wire run, timeout N, command, exec, env, nohup, time, nice, sudo, xargs, leading { or !
+    local prev=""
     while [ "$seg" != "$prev" ]; do
         prev="$seg"
-        seg=$(printf '%s' "$seg" | sed -E '
-            s/^[[:space:]]+//
-            s/^[{!][[:space:]]+//
-            s/^[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+//
-            s/^ctx-wire[[:space:]]+run[[:space:]]+//
-            s/^(time|nice|sudo|command|exec|nohup|env)[[:space:]]+//
-            s/^timeout([[:space:]]+-[^[:space:]]+)*[[:space:]]+[0-9]+[smhd]?[[:space:]]+//
-            s/^xargs([[:space:]]+-[^[:space:]]+)*[[:space:]]+/xargs /
-            s#^(\\|/[^[:space:]]*/)(rm|rmdir|unlink|find|git|python[0-9.]*|node|perl|bash|sh|zsh)([[:space:]]|$)#\2\3#
-        ')
+        drop_prefix "$RE_SPACE"
+        drop_prefix "$RE_BRACE"
+        drop_prefix "$RE_ASSIGN"
+        drop_prefix "$RE_CTXWIRE"
+        drop_prefix "$RE_WRAPPER"
+        drop_prefix "$RE_TIMEOUT"
+        [[ $seg =~ $RE_XARGS ]] && seg="xargs ${seg:${#BASH_REMATCH[0]}}"
+        [[ $seg =~ $RE_PATHED ]] && seg="${BASH_REMATCH[2]}${BASH_REMATCH[3]}${seg:${#BASH_REMATCH[0]}}"
     done
-    printf '%s' "$seg"
 }
 
-strip_git_globals() { # drop -C <p>, -c <k=v>, --git-dir=…, --work-tree=…, --no-pager, -P after "git"
-    local seg="$1" prev=""
+strip_git_globals() { # edits $seg: drop -C <p>, -c <k=v>, --git-dir=…, --work-tree=…, --no-pager, -P after "git"
+    local prev=""
     while [ "$seg" != "$prev" ]; do
         prev="$seg"
-        seg=$(printf '%s' "$seg" | sed -E '
-            s/^git[[:space:]]+(-C|-c)[[:space:]]+[^[:space:]]+[[:space:]]+/git /
-            s/^git[[:space:]]+(--git-dir=[^[:space:]]+|--work-tree=[^[:space:]]+|--no-pager|-P)[[:space:]]+/git /
-        ')
+        [[ $seg =~ $RE_GIT_PAIR ]] && seg="git ${seg:${#BASH_REMATCH[0]}}"
+        [[ $seg =~ $RE_GIT_FLAG ]] && seg="git ${seg:${#BASH_REMATCH[0]}}"
     done
-    printf '%s' "$seg"
 }
 
 check_segment() {
-    local seg tok rest
-    seg=$(strip_wrappers "$1")
+    local seg="$1" tok rest
+    strip_wrappers
     case "$seg" in
         tail|tail\ *|cat|cat\ *|head|head\ *|less|less\ *|more|more\ *|rg|rg\ *|grep|grep\ *|egrep\ *|fgrep\ *|wc\ *|sed\ *|awk\ *)
             if [ -n "$SESSION_ID" ]; then
                 for tok in $seg; do
-                    tok=$(unquote "$tok")
+                    unquote
                     case "$tok" in
                         /private/tmp/claude-*/*|/tmp/claude-*/*)
                             case "$tok" in */"$SESSION_ID"/*) ;; *)
@@ -141,7 +156,7 @@ check_segment() {
                         deny "Recursive deletes prompt even in scratch (the rm -r ask rule), and nobody answers a subagent's prompt. Leave the directory (scratch is disposable) or report it to the controller. Offending: $tok" ;;
                     -*) continue ;;
                 esac
-                tok=$(unquote "$tok")
+                unquote
                 scratch_path "$tok" || deny "Subagents cannot delete outside scratch paths (/tmp, /private/tmp, scratchpad). Report the path to the controller; it deletes. Single-file scratch deletes are allowed. Offending: $tok"
             done ;;
         find\ *)
@@ -150,7 +165,7 @@ check_segment() {
                     deny "Subagents cannot delete (find -delete / -exec rm). Report the paths to the controller; it deletes." ;;
             esac ;;
         git\ *)
-            seg=$(strip_git_globals "$seg")
+            strip_git_globals
             rest=${seg#git }
             case "$rest" in
                 checkout\ *)
@@ -175,7 +190,7 @@ check_segment() {
                     deny "Create worktrees with ~/.claude/bin/wt-create <branch> [--base <ref>] so the location and setup are right (never under /tmp)." ;;
             esac ;;
     esac
-    if printf '%s' "$seg" | grep -qE '^(python[0-9.]*([[:space:]]+-[A-Za-z]+)*[[:space:]]+-c|node[[:space:]]+-[ep]|perl[[:space:]]+-[a-zA-Z]*e|(bash|sh|zsh)([[:space:]]+-[A-Za-z]+)*[[:space:]]+-c)([[:space:]]|$)'; then
+    if [[ $seg =~ $RE_INLINE_CODE ]]; then
         deny "No inline interpreter code (python -c, node -e, perl -e, bash -c): shell quoting corrupts it. Write a script into the scratchpad with Write and run \`python3 -I <path>\` (or node <path>, bash <path>)."
     fi
 }
@@ -184,5 +199,5 @@ check_segment() {
 while IFS= read -r segment; do
     [ -z "$segment" ] && continue
     check_segment "$segment"
-done < <(printf '%s\n' "$STRIPPED" | perl -pe 's/&&|\|\||;|\||\$\(|`|\(|\)|(^|\s)(then|do|else|elif|fi|done)(\s|$)/\n/g')
+done < <(perl -pe "$QUOTED_TEXT;"' s/&&|\|\||;|\||\$\(|`|\(|\)|(^|\s)(then|do|else|elif|fi|done)(\s|$)/\n/g' <<< "$CMD")
 exit 0
