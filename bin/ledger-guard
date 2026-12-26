@@ -1,4 +1,11 @@
-#!/usr/bin/env python3
+#!/bin/bash
+""":"
+# Shell and Python in one file: bash skips the Python start unless the input names a ledger.
+INPUT=$(cat)
+case "$INPUT" in *review-ledger*) ;; *) exit 0 ;; esac
+printf '%s' "$INPUT" | python3 "$0"
+exit $?
+"""
 """PreToolUse hook (Write|Edit|MultiEdit|NotebookEdit|Bash): review ledgers change through ledger-append only.
 
 `run-metrics.py ledger-append` refuses a record that changes a final disposition, a

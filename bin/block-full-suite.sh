@@ -23,6 +23,8 @@
 # session's, so the /subagents/ check below is a fallback, not the signal.
 
 INPUT=$(cat)
+# Every block needs one of these words, so skip the parsing below when all are absent.
+case "$INPUT" in *npm*|*next*|*vitest*) ;; *) exit 0 ;; esac
 CMD=$(printf '%s' "$INPUT" | jq -r '.tool_input.command // empty')
 [ -z "$CMD" ] && exit 0
 
@@ -96,7 +98,7 @@ check_segment() {
 
 REASON=""
 while IFS= read -r segment; do
-    [ -z "$segment" ] && continue
+    case "$segment" in *npm*|*next*|*vitest*) ;; *) continue ;; esac
     if r=$(check_segment "$segment"); then REASON="$r"; break; fi
 done < <(printf '%s\n' "$CMD" | perl -pe 's/&&|\|\||;|\|/\n/g')
 

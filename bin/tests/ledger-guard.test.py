@@ -18,6 +18,12 @@ def run_hook(tool, **tool_input):
                           text=True, capture_output=True)
 
 
+def run_hook_directly(tool, **tool_input):
+    payload = {"tool_name": tool, "tool_input": tool_input}
+    return subprocess.run([str(BIN / "ledger-guard")], input=json.dumps(payload),
+                          text=True, capture_output=True)
+
+
 class LedgerGuardTest(unittest.TestCase):
     def assertDenied(self, result):
         self.assertEqual(result.returncode, 2, result.stderr)
@@ -30,6 +36,12 @@ class LedgerGuardTest(unittest.TestCase):
         self.assertDenied(run_hook("Write", file_path=LEDGER, content="{}\n"))
         self.assertDenied(run_hook("Edit", file_path=LEDGER, old_string="a", new_string="b"))
         self.assertDenied(run_hook("MultiEdit", file_path=LEDGER, edits=[]))
+
+    def test_running_the_file_directly_decides_the_same(self):
+        self.assertDenied(run_hook_directly("Write", file_path=LEDGER, content="{}\n"))
+        self.assertDenied(run_hook_directly("Bash", command=f"echo x >> {LEDGER}"))
+        self.assertAllowed(run_hook_directly("Bash", command=f"cat {LEDGER}"))
+        self.assertAllowed(run_hook_directly("Bash", command="ls"))
 
     def test_file_tools_on_other_files_pass(self):
         self.assertAllowed(run_hook("Write", file_path="/tmp/ab-1/review-runs.jsonl", content="{}\n"))

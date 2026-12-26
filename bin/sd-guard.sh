@@ -7,6 +7,8 @@
 # (rg 'x|sd \(') and other segments (… && echo "${HOME}") are not sd's business.
 
 INPUT=$(cat)
+# Every denial needs the text "sd", so skip the parsing below when it is absent.
+case "$INPUT" in *sd*) ;; *) exit 0 ;; esac
 CMD=$(printf '%s' "$INPUT" | jq -r '.tool_input.command // empty' 2>/dev/null)
 [ -z "$CMD" ] && exit 0
 AGENT_ID=$(printf '%s' "$INPUT" | jq -r '.agent_id // empty' 2>/dev/null)
@@ -48,6 +50,7 @@ check_sd_segment() {
 
 # Split on ; | & outside quotes, keeping each segment's quoted text intact.
 while IFS= read -r seg; do
+    case "$seg" in *sd*) ;; *) continue ;; esac
     seg=$(printf '%s' "$seg" | sed -E 's/^[[:space:]]+//')
     while printf '%s' "$seg" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+'; do
         seg=$(printf '%s' "$seg" | sed -E 's/^[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+//')
